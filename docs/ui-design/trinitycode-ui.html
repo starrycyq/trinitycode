@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TrinityCode UI Design — Tokyo Night × Linear</title>
+<style>
+:root{
+  --bg:#0b0c17; --bg2:#0f1020; --surface:#14162a; --surface2:#191c33; --surface3:#1e2240;
+  --border:rgba(255,255,255,.06); --border-strong:rgba(255,255,255,.1); --border-sel:#bb9af7;
+  --text:#c0caf5; --text-bright:#e6e9ff; --muted:#565f89; --muted2:#7a82a8;
+  --purple:#bb9af7; --cyan:#7dcfff; --green:#9ece6a; --red:#f7768e; --orange:#e0af68;
+  --glow:rgba(187,154,247,.12); --glow-cyan:rgba(125,207,255,.1);
+  --r:10px; --r-sm:7px; --mono:'JetBrains Mono','Fira Code',ui-monospace,monospace;
+  --sans:Inter,'SF Pro',-apple-system,system-ui,sans-serif;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%}
+body{font-family:var(--sans);background:var(--bg);color:var(--text);font-size:13px;line-height:1.5;letter-spacing:-.01em;overflow:hidden}
+body::before{content:"";position:fixed;inset:0;background:radial-gradient(900px 500px at 12% -10%,rgba(187,154,247,.06),transparent 60%),radial-gradient(700px 400px at 100% 110%,rgba(125,207,255,.04),transparent 55%);pointer-events:none;z-index:0}
+.app{display:grid;grid-template-columns:208px 1fr;height:100vh;position:relative;z-index:1}
+
+/* ===== 左侧导航 ===== */
+.sidebar{background:linear-gradient(180deg,var(--bg2),var(--bg));border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 12px}
+.brand{display:flex;align-items:center;gap:9px;padding:6px 8px 18px;border-bottom:1px solid var(--border);margin-bottom:14px}
+.brand-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,var(--purple),var(--cyan));display:grid;place-items:center;box-shadow:0 0 18px var(--glow)}
+.brand-mark svg{width:15px;height:15px}
+.brand-name{font-weight:600;font-size:14px;color:var(--text-bright);letter-spacing:-.02em}
+.brand-ver{font-size:10px;color:var(--muted);font-family:var(--mono)}
+.nav-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm);color:var(--muted2);cursor:pointer;transition:.15s;border:1px solid transparent;position:relative}
+.nav-item svg{width:16px;height:16px;flex-shrink:0}
+.nav-item:hover{color:var(--text);background:var(--surface)}
+.nav-item.active{color:var(--text-bright);background:var(--surface2);border-color:var(--border-strong)}
+.nav-item.active::before{content:"";position:absolute;left:-12px;top:50%;transform:translateY(-50%);width:2px;height:18px;background:var(--purple);border-radius:2px;box-shadow:0 0 8px var(--glow)}
+.nav-kbd{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--muted);border:1px solid var(--border);padding:1px 5px;border-radius:4px}
+.sidebar-foot{margin-top:auto;padding-top:14px;border-top:1px solid var(--border)}
+.llm-pill{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface)}
+.llm-dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+.llm-pill.warn .llm-dot{background:var(--orange);box-shadow:0 0 8px var(--orange)}
+.llm-txt{font-size:11px;color:var(--muted2)} .llm-txt b{color:var(--text);font-weight:500}
+
+/* ===== 主区 ===== */
+.main{display:flex;flex-direction:column;overflow:hidden}
+.topbar{height:46px;border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 22px;gap:18px;background:linear-gradient(180deg,var(--bg2),transparent)}
+.crumb{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.crumb b{color:var(--text);font-weight:500}
+.topbar-spacer{flex:1}
+.stat-chip{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted2);font-family:var(--mono)}
+.stat-chip b{color:var(--text);font-weight:500}
+.stat-chip.ok b{color:var(--green)}
+.content{flex:1;overflow:auto;padding:22px}
+.view{display:none} .view.show{display:block}
+
+/* ===== Bento Dashboard ===== */
+.bento{display:grid;grid-template-columns:repeat(6,1fr);gap:14px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:16px;position:relative;transition:.18s;overflow:hidden}
+.card:hover{border-color:var(--border-strong);box-shadow:0 0 0 1px var(--glow),0 8px 30px -12px rgba(0,0,0,.6)}
+.card-h{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.card-h .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.card-h .lbl b{color:var(--text);font-weight:600;text-transform:none;letter-spacing:0}
+
+/* 状态条 */
+.statusbar{grid-column:span 6;display:flex;align-items:center;gap:16px;padding:12px 16px}
+.statusbar .seg{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted2)}
+.statusbar .seg b{color:var(--text);font-weight:500}
+.statusbar .sep{width:1px;height:14px;background:var(--border)}
+.rate{font-family:var(--mono)} .rate.good{color:var(--green)} .rate.mid{color:var(--orange)}
+
+/* 快捷操作 */
+.action{grid-column:span 4;cursor:pointer}
+.action.primary{grid-column:span 4;background:linear-gradient(135deg,var(--surface2),var(--surface));border-left:2px solid var(--green)}
+.action.primary:hover{border-left-color:var(--purple)}
+.action.small{grid-column:span 2}
+.action-row{display:flex;align-items:flex-start;gap:14px}
+.action-ico{width:38px;height:38px;border-radius:9px;display:grid;place-items:center;border:1px solid var(--border-strong);flex-shrink:0}
+.action.primary .action-ico{background:rgba(158,206,106,.1);border-color:rgba(158,206,106,.3)}
+.action.small .action-ico{background:var(--surface2)}
+.action-ico svg{width:18px;height:18px}
+.action-t{font-size:15px;font-weight:600;color:var(--text-bright);letter-spacing:-.02em}
+.action-d{font-size:12px;color:var(--muted2);margin-top:2px}
+.action-hint{margin-top:10px;font-size:11px;color:var(--purple);font-family:var(--mono);display:flex;align-items:center;gap:6px}
+
+/* 最近活动 */
+.activity{grid-column:span 4}
+.act-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:12px}
+.act-row:last-child{border-bottom:none}
+.act-ic{width:16px;text-align:center}
+.act-tgt{color:var(--text);font-family:var(--mono);flex:1}
+.act-meta{color:var(--muted);font-family:var(--mono);font-size:11px}
+
+/* 统计带 */
+.statbar{grid-column:span 6;display:flex;align-items:center;gap:0;padding:14px 16px}
+.statbar .s{flex:1;display:flex;flex-direction:column;gap:2px}
+.statbar .s .v{font-size:20px;font-weight:600;color:var(--text-bright);font-family:var(--mono);letter-spacing:-.02em}
+.statbar .s .k{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em}
+.statbar .sep{width:1px;height:30px;background:var(--border)}
+
+/* 三元闭包 */
+.trinity{grid-column:span 6}
+.tri-flow{display:flex;align-items:center;justify-content:center;gap:0;padding:8px 0 4px}
+.tri-node{display:flex;flex-direction:column;align-items:center;gap:8px;width:130px}
+.tri-orb{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--border-strong);position:relative}
+.tri-orb svg{width:22px;height:22px}
+.tri-orb.tian{background:radial-gradient(circle at 35% 30%,rgba(187,154,247,.22),rgba(187,154,247,.04));border-color:rgba(187,154,247,.4);box-shadow:0 0 24px rgba(187,154,247,.15)}
+.tri-orb.ren{background:radial-gradient(circle at 35% 30%,rgba(125,207,255,.22),rgba(125,207,255,.04));border-color:rgba(125,207,255,.4);box-shadow:0 0 24px rgba(125,207,255,.15)}
+.tri-orb.di{background:radial-gradient(circle at 35% 30%,rgba(158,206,106,.22),rgba(158,206,106,.04));border-color:rgba(158,206,106,.4);box-shadow:0 0 24px rgba(158,206,106,.15)}
+.tri-lbl{font-size:12px;font-weight:600;color:var(--text)}
+.tri-sub{font-size:10px;color:var(--muted);font-family:var(--mono)}
+.tri-arr{flex:0 0 60px;height:1px;background:linear-gradient(90deg,transparent,var(--border-strong),transparent);position:relative}
+.tri-arr::after{content:"";position:absolute;right:0;top:50%;transform:translateY(-50%);width:0;height:0;border:4px solid transparent;border-left-color:var(--border-strong)}
+.tri-loop{margin-top:10px;text-align:center;font-size:11px;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:8px}
+.tri-loop .arrow{color:var(--orange)}
+
+/* ===== 工作流视图 ===== */
+.wf-steps{display:flex;align-items:center;gap:0;margin-bottom:18px}
+.wf-step{display:flex;align-items:center;gap:10px;padding:10px 16px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface);font-size:12px;color:var(--muted2)}
+.wf-step.done{color:var(--green);border-color:rgba(158,206,106,.3)}
+.wf-step.cur{color:var(--text-bright);border-color:var(--purple);box-shadow:0 0 0 1px var(--glow)}
+.wf-step .n{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-family:var(--mono);font-size:11px;border:1px solid currentColor}
+.wf-step.done .n{background:var(--green);color:var(--bg);border-color:var(--green)}
+.wf-step.cur .n{background:var(--purple);color:var(--bg);border-color:var(--purple)}
+.wf-line{flex:1;height:1px;background:var(--border);margin:0 8px}
+.wf-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:14px}
+.pipe{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:16px}
+.pipe-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.pipe-h .t{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.pipe-h .t b{color:var(--text);text-transform:none;letter-spacing:0;font-weight:600}
+.pipe-row{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--border)}
+.pipe-row:last-child{border-bottom:none}
+.pipe-ic{width:18px;height:18px;flex-shrink:0;display:grid;place-items:center}
+.pipe-bar{flex:1;height:6px;border-radius:3px;background:var(--surface3);overflow:hidden;position:relative}
+.pipe-bar i{display:block;height:100%;border-radius:3px}
+.pipe-bar.done i{background:var(--green);width:100%}
+.pipe-bar.run i{background:linear-gradient(90deg,var(--orange),var(--purple));width:62%;animation:flow 1.4s linear infinite}
+.pipe-bar.wait i{background:var(--surface3);width:0}
+.pipe-bar.fail i{background:var(--red);width:100%}
+@keyframes flow{0%{background-position:0 0}100%{background-position:40px 0}}
+.pipe-n{font-family:var(--mono);font-size:12px;color:var(--text);width:200px;flex-shrink:0}
+.pipe-tm{font-family:var(--mono);font-size:11px;color:var(--muted);width:64px;text-align:right}
+.log{background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:14px;font-family:var(--mono);font-size:12px;line-height:1.7;overflow:auto;max-height:340px}
+.log .l{display:flex;gap:10px}
+.log .tag{color:var(--muted);flex-shrink:0}
+.log .ok{color:var(--green)} .log .run{color:var(--orange)} .log .err{color:var(--red)} .log .info{color:var(--cyan)} .log .mut{color:var(--muted)}
+
+/* ===== 节点视图 ===== */
+.nodes-grid{display:grid;grid-template-columns:180px 1fr 320px;gap:14px;height:calc(100vh - 130px)}
+.nf-list{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:8px;overflow:auto}
+.nf-h{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;padding:6px 8px 10px}
+.nf-item{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:var(--r-sm);cursor:pointer;color:var(--muted2);font-size:12px;border:1px solid transparent;transition:.12s}
+.nf-item:hover{color:var(--text);background:var(--surface2)}
+.nf-item.sel{color:var(--text-bright);background:var(--surface2);border-left:2px solid var(--purple)}
+.nf-tag{font-family:var(--mono);font-size:10px;width:24px;text-align:center}
+.nl-list{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:8px;overflow:auto}
+.nl-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm);cursor:pointer;border:1px solid transparent;transition:.12s}
+.nl-item:hover{background:var(--surface2)}
+.nl-item.sel{background:var(--surface2);border-left:2px solid var(--purple)}
+.nl-id{font-family:var(--mono);font-size:12px;color:var(--text);flex:1}
+.nl-kind{font-family:var(--mono);font-size:10px;padding:2px 7px;border-radius:4px;border:1px solid}
+.nl-kind.llm{color:var(--purple);border-color:rgba(187,154,247,.3)}
+.nl-kind.proc{color:var(--cyan);border-color:rgba(125,207,255,.3)}
+.nl-name{font-size:11px;color:var(--muted)}
+.nd-detail{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:16px;overflow:auto}
+.nd-id{font-family:var(--mono);font-size:14px;color:var(--text-bright);font-weight:600;margin-bottom:4px}
+.nd-desc{font-size:12px;color:var(--muted2);margin-bottom:16px}
+.nd-sec{margin-top:14px}
+.nd-sec-h{font-size:11px;color:var(--purple);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;display:flex;align-items:center;gap:7px}
+.nd-sec-h .role{font-size:9px;padding:1px 6px;border-radius:3px;font-family:var(--mono)}
+.nd-atom{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--r-sm);font-family:var(--mono);font-size:11px;color:var(--text);margin-bottom:5px}
+.nd-atom .dot{width:6px;height:6px;border-radius:50%}
+.nd-foot{margin-top:18px;padding-top:14px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);display:flex;align-items:center;gap:8px}
+.kbd{font-family:var(--mono);font-size:10px;border:1px solid var(--border-strong);padding:1px 6px;border-radius:4px;color:var(--cyan)}
+
+/* SVG 通用 */
+svg{display:block} .ic{stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+</style>
+</head>
+<body>
+<div class="app">
+
+<!-- ===== 左侧导航 ===== -->
+<aside class="sidebar">
+  <div class="brand">
+    <div class="brand-mark"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l9 5v8l-9 5-9-5V8z"/><path d="M12 12l9-4M12 12v10M12 12L3 8"/></svg></div>
+    <div><div class="brand-name">TrinityCode</div><div class="brand-ver">v3.0 · 三元闭包</div></div>
+  </div>
+  <div class="nav-item active" data-v="dash"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="4" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>主屏<span class="nav-kbd">1</span></div>
+  <div class="nav-item" data-v="wf"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 12h6a4 4 0 014-4M7 12h6a4 4 0 014 4"/></svg>工作流<span class="nav-kbd">2</span></div>
+  <div class="nav-item" data-v="nodes"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11l-5 6M12 11l5 6"/></svg>节点<span class="nav-kbd">3</span></div>
+  <div class="nav-item"><svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>预设<span class="nav-kbd">4</span></div>
+  <div class="nav-item"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>历史<span class="nav-kbd">5</span></div>
+  <div class="nav-item"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>配置<span class="nav-kbd">6</span></div>
+  <div class="sidebar-foot">
+    <div class="llm-pill"><span class="llm-dot"></span><span class="llm-txt"><b>GLM5</b> · glm-4-flash</span></div>
+  </div>
+</aside>
+
+<!-- ===== 主区 ===== -->
+<main class="main">
+  <div class="topbar">
+    <div class="crumb"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--muted)"><path d="M3 7a4 4 0 014-4h10a4 4 0 014 4v10a4 4 0 01-4 4H7a4 4 0 01-4-4z"/><path d="M9 10h6M9 14h4"/></svg><b>trinitycode</b> / <span id="viewTitle">主屏</span></div>
+    <div class="topbar-spacer"></div>
+    <div class="stat-chip">节点 <b>37</b></div>
+    <div class="stat-chip">预设 <b>27</b></div>
+    <div class="stat-chip ok">成功率 <b>86%</b></div>
+  </div>
+
+  <div class="content">
+
+  <!-- ===== Dashboard ===== -->
+  <section class="view show" id="v-dash">
+    <div class="bento">
+      <div class="card statusbar">
+        <div class="seg"><span class="llm-dot"></span><b>GLM5</b> · glm-4-flash</div>
+        <div class="sep"></div>
+        <div class="seg">项目 <b>trinitycode</b></div>
+        <div class="sep"></div>
+        <div class="seg">最近20次 <b class="rate good">86%</b></div>
+        <div style="flex:1"></div>
+        <div class="seg" style="color:var(--muted)">数据库驱动 · 61 原子 · 44 模板</div>
+      </div>
+
+      <div class="card action primary">
+        <div class="action-row">
+          <div class="action-ico" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg></div>
+          <div><div class="action-t">生成测试</div><div class="action-d">选源文件 → 选预设 → 看管道进度</div></div>
+        </div>
+        <div class="action-hint"><svg class="ic" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M5 12h14M13 6l6 6-6 6"/></svg>Enter 开始</div>
+      </div>
+      <div class="card action small">
+        <div class="action-row">
+          <div class="action-ico" style="color:var(--cyan)"><svg class="ic" viewBox="0 0 24 24"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 7v10M7 9.5l10 5M17 9.5l-10 5"/></svg></div>
+          <div><div class="action-t">分析代码</div><div class="action-d">复杂度 · 架构 · 审查</div></div>
+        </div>
+      </div>
+      <div class="card action small">
+        <div class="action-row">
+          <div class="action-ico" style="color:var(--red)"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l9 4-9 4-9-4z"/><path d="M3 11l9 4 9-4M3 15l9 4 9-4"/></svg></div>
+          <div><div class="action-t">修复测试</div><div class="action-d">失败闭环自修复</div></div>
+        </div>
+      </div>
+
+      <div class="card activity">
+        <div class="card-h"><span class="lbl"><b>最近活动</b></span><span style="flex:1"></span><span class="lbl">8 条</span></div>
+        <div class="act-row"><span class="act-ic" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M5 12l5 5 9-11"/></svg></span><span class="act-tgt">preset_unit_test</span><span class="act-meta">1.2s · 4.8Kt · 14:32</span></div>
+        <div class="act-row"><span class="act-ic" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M5 12l5 5 9-11"/></svg></span><span class="act-tgt">node_function_analyzer</span><span class="act-meta">240ms · 1.2Kt · 14:30</span></div>
+        <div class="act-row"><span class="act-ic" style="color:var(--red)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M6 6l12 12M18 6L6 18"/></svg></span><span class="act-tgt">preset_api_test</span><span class="act-meta">3.4s · 修复×2 · 14:28</span></div>
+        <div class="act-row"><span class="act-ic" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M5 12l5 5 9-11"/></svg></span><span class="act-tgt">node_test_generator</span><span class="act-meta">890ms · 3.1Kt · 14:25</span></div>
+        <div class="act-row"><span class="act-ic" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M5 12l5 5 9-11"/></svg></span><span class="act-tgt">preset_code_review</span><span class="act-meta">560ms · 2.0Kt · 14:21</span></div>
+      </div>
+
+      <div class="card trinity">
+        <div class="card-h"><span class="lbl"><b>三元闭包</b> · 每个节点的 prompt / llm / validator</span></div>
+        <div class="tri-flow">
+          <div class="tri-node"><div class="tri-orb tian" style="color:var(--purple)"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h16"/></svg></div><div class="tri-lbl">prompt</div><div class="tri-sub">模板渲染</div></div>
+          <div class="tri-arr"></div>
+          <div class="tri-node"><div class="tri-orb ren" style="color:var(--cyan)"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3a5 5 0 015 5c0 4-5 7-5 7s-5-3-5-7a5 5 0 015-5z"/><circle cx="12" cy="8" r="1.6"/></svg></div><div class="tri-lbl">llm</div><div class="tri-sub">模型执行</div></div>
+          <div class="tri-arr"></div>
+          <div class="tri-node"><div class="tri-orb di" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24"><path d="M5 12l5 5 9-11"/></svg></div><div class="tri-lbl">validator</div><div class="tri-sub">结果校验</div></div>
+        </div>
+        <div class="tri-loop"><span>校验失败</span><span class="arrow">↻</span><span>反馈回 prompt，递归自相似</span></div>
+      </div>
+
+      <div class="card statbar">
+        <div class="s"><div class="v">37</div><div class="k">节点</div></div><div class="sep"></div>
+        <div class="s"><div class="v">27</div><div class="k">预设</div></div><div class="sep"></div>
+        <div class="s"><div class="v">128</div><div class="k">历史</div></div><div class="sep"></div>
+        <div class="s"><div class="v">412K</div><div class="k">Token</div></div><div class="sep"></div>
+        <div class="s"><div class="v" style="color:var(--green)">86%</div><div class="k">成功率</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 工作流 ===== -->
+  <section class="view" id="v-wf">
+    <div class="wf-steps">
+      <div class="wf-step done"><span class="n">1</span>选择源文件</div><div class="wf-line"></div>
+      <div class="wf-step done"><span class="n">2</span>选择预设</div><div class="wf-line"></div>
+      <div class="wf-step cur"><span class="n">3</span>执行监控</div>
+    </div>
+    <div class="wf-grid">
+      <div class="pipe">
+        <div class="pipe-h"><span class="t"><b>管道进度</b></span><span class="t">preset_unit_test · 8 节点</span></div>
+        <div class="pipe-row"><span class="pipe-ic" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M5 12l5 5 9-11"/></svg></span><span class="pipe-n">node_ast_analyzer</span><span class="pipe-bar done"><i></i></span><span class="pipe-tm">120ms</span></div>
+        <div class="pipe-row"><span class="pipe-ic" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M5 12l5 5 9-11"/></svg></span><span class="pipe-n">node_function_analyzer</span><span class="pipe-bar done"><i></i></span><span class="pipe-tm">240ms</span></div>
+        <div class="pipe-row"><span class="pipe-ic" style="color:var(--green)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M5 12l5 5 9-11"/></svg></span><span class="pipe-n">node_test_generator</span><span class="pipe-bar done"><i></i></span><span class="pipe-tm">890ms</span></div>
+        <div class="pipe-row"><span class="pipe-ic" style="color:var(--orange)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><circle cx="12" cy="12" r="4"/></svg></span><span class="pipe-n">node_pytest_executor</span><span class="pipe-bar run"><i></i></span><span class="pipe-tm">执行中</span></div>
+        <div class="pipe-row"><span class="pipe-ic" style="color:var(--muted)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><circle cx="12" cy="12" r="4"/></svg></span><span class="pipe-n">node_coverage_analyzer</span><span class="pipe-bar wait"><i></i></span><span class="pipe-tm">—</span></div>
+        <div class="pipe-row"><span class="pipe-ic" style="color:var(--muted)"><svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><circle cx="12" cy="12" r="4"/></svg></span><span class="pipe-n">node_test_fixer</span><span class="pipe-bar wait"><i></i></span><span class="pipe-tm">—</span></div>
+      </div>
+      <div class="log">
+        <div class="l"><span class="tag">14:32:01</span><span class="ok">✓ node_ast_analyzer · 120ms · 0.8Kt</span></div>
+        <div class="l"><span class="tag">14:32:01</span><span class="info">→ 提取 6 函数 · 2 类</span></div>
+        <div class="l"><span class="tag">14:32:02</span><span class="ok">✓ node_function_analyzer · 240ms · 1.2Kt</span></div>
+        <div class="l"><span class="tag">14:32:02</span><span class="ok">✓ node_test_generator · 890ms · 3.1Kt</span></div>
+        <div class="l"><span class="tag">14:32:03</span><span class="run">● node_pytest_executor 执行中...</span></div>
+        <div class="l"><span class="tag">14:32:03</span><span class="mut">pytest -x tests/test_rules.py</span></div>
+        <div class="l"><span class="tag">14:32:04</span><span class="mut">==== 3 passed, 1 failed in 0.4s ====</span></div>
+        <div class="l"><span class="tag">14:32:04</span><span class="err">✗ test_calculate_tax_edge_case 断言失败</span></div>
+        <div class="l"><span class="tag">14:32:04</span><span class="info">→ 触发修复节点 node_test_fixer</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 节点浏览 ===== -->
+  <section class="view" id="v-nodes">
+    <div class="nodes-grid">
+      <div class="nf-list">
+        <div class="nf-h">节点类型</div>
+        <div class="nf-item"><span class="nf-tag" style="color:var(--muted)">[*]</span>全部</div>
+        <div class="nf-item sel"><span class="nf-tag" style="color:var(--cyan)">[A]</span>分析类</div>
+        <div class="nf-item"><span class="nf-tag" style="color:var(--green)">[G]</span>生成类</div>
+        <div class="nf-item"><span class="nf-tag" style="color:var(--orange)">[E]</span>执行类</div>
+        <div class="nf-item"><span class="nf-tag" style="color:var(--red)">[R]</span>修复类</div>
+        <div class="nf-item"><span class="nf-tag" style="color:var(--muted)">[O]</span>其他</div>
+      </div>
+      <div class="nl-list">
+        <div class="nl-item sel"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_function_analyzer</span><span class="nl-kind llm">LLM</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_ast_analyzer</span><span class="nl-kind proc">PROC</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_code_reviewer</span><span class="nl-kind llm">LLM</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_complexity_analyzer</span><span class="nl-kind proc">PROC</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_coverage_analyzer</span><span class="nl-kind proc">PROC</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_dependency_finder</span><span class="nl-kind llm">LLM</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_lsp_goto_definition</span><span class="nl-kind proc">PROC</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_lsp_hover</span><span class="nl-kind proc">PROC</span></div>
+        <div class="nl-item"><span class="nf-tag" style="color:var(--cyan)">[A]</span><span class="nl-id">node_target_locator</span><span class="nl-kind proc">PROC</span></div>
+      </div>
+      <div class="nd-detail">
+        <div class="nd-id">node_function_analyzer</div>
+        <div class="nd-desc">分析函数特性：参数、返回值、复杂度、调用关系</div>
+        <div class="nd-sec">
+          <div class="nd-sec-h"><span class="role" style="color:var(--purple);border:1px solid rgba(187,154,247,.3)">P</span>提示词原子</div>
+          <div class="nd-atom"><span class="dot" style="background:var(--purple)"></span>tpl_function_analysis</div>
+        </div>
+        <div class="nd-sec">
+          <div class="nd-sec-h"><span class="role" style="color:var(--cyan);border:1px solid rgba(125,207,255,.3)">L</span>执行原子</div>
+          <div class="nd-atom"><span class="dot" style="background:var(--cyan)"></span>llm_glm4_flash · temp 0.3</div>
+        </div>
+        <div class="nd-sec">
+          <div class="nd-sec-h"><span class="role" style="color:var(--green);border:1px solid rgba(158,206,106,.3)">V</span>校验原子</div>
+          <div class="nd-atom"><span class="dot" style="background:var(--green)"></span>validator_json_schema</div>
+        </div>
+        <div class="nd-foot">最大修复 <b style="color:var(--text)">2</b> 轮 · 按 <span class="kbd">e</span> 执行此节点</div>
+      </div>
+    </div>
+  </section>
+
+  </div>
+</main>
+</div>
+
+<script>
+const titles={dash:"主屏",wf:"工作流执行",nodes:"节点浏览"};
+document.querySelectorAll('.nav-item').forEach(n=>{
+  n.addEventListener('click',()=>{
+    const v=n.dataset.v; if(!v) return;
+    document.querySelectorAll('.nav-item').forEach(x=>x.classList.remove('active'));
+    n.classList.add('active');
+    document.querySelectorAll('.view').forEach(s=>s.classList.remove('show'));
+    const t=document.getElementById('v-'+v); if(t) t.classList.add('show');
+    document.getElementById('viewTitle').textContent=titles[v]||'';
+  });
+});
+document.addEventListener('keydown',e=>{
+  const map={'1':'dash','2':'wf','3':'nodes'};
+  if(map[e.key]){const n=document.querySelector(`.nav-item[data-v="${map[e.key]}"]`);if(n)n.click();}
+});
+document.querySelectorAll('.nl-item').forEach(i=>{
+  i.addEventListener('click',()=>{
+    document.querySelectorAll('.nl-item').forEach(x=>x.classList.remove('sel'));
+    i.classList.add('sel');
+  });
+});
+document.querySelectorAll('.nf-item').forEach(i=>{
+  i.addEventListener('click',()=>{
+    document.querySelectorAll('.nf-item').forEach(x=>x.classList.remove('sel'));
+    i.classList.add('sel');
+  });
+});
+</script>
+</body>
+</html>

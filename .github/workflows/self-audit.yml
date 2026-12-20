@@ -1,0 +1,51 @@
+name: Self Audit
+
+# 手动触发——全量自审计要数小时且消耗 LLM 额度，不随 push 自动跑
+on:
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    # 全量审计以小时计；GitHub 默认 6h 上限，这里显式声明
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install
+        run: pip install -e .
+
+      # 连通性冒烟——天翼端点从海外 runner 可达性未知，先花几秒确认再烧额度
+      - name: Endpoint smoke
+        env:
+          TELECOM_API_KEY: ${{ secrets.TELECOM_API_KEY }}
+          TELECOM_API_URL: ${{ secrets.TELECOM_API_URL }}
+          TELECOM_MODEL: ${{ secrets.TELECOM_MODEL }}
+        run: |
+          curl -s -X POST "$TELECOM_API_URL" \
+            -H "Authorization: Bearer $TELECOM_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "{\"model\": \"$TELECOM_MODEL\", \"messages\": [{\"role\": \"user\", \"content\": \"Reply with exactly: SMOKE_OK\"}], \"max_tokens\": 50}" \
+            | grep -q SMOKE_OK && echo "endpoint OK" || { echo "endpoint unreachable"; exit 1; }
+
+      - name: Self audit (full)
+        env:
+          TELECOM_API_KEY: ${{ secrets.TELECOM_API_KEY }}
+          TELECOM_API_URL: ${{ secrets.TELECOM_API_URL }}
+          TELECOM_MODEL: ${{ secrets.TELECOM_MODEL }}
+        run: |
+          trinitycode check . --depth full --intensity standard \
+            --thinking-budget 4000 \
+            --api-key "$TELECOM_API_KEY" \
+            --api-url "$TELECOM_API_URL" \
+            --model "$TELECOM_MODEL"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-report
+          path: .trinitycode/

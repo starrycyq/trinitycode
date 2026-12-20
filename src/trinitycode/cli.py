@@ -1,0 +1,803 @@
+"""Command-line interface for TrinityCode v3.2.0."""
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import click
+
+from trinitycode.config import Settings, get_settings
+from trinitycode.config.presets import PresetManager, get_preset_info
+from trinitycode.config.simple_wizard import SimpleConfigWizard
+from trinitycode.config.smart_detector import SmartDetector
+from trinitycode.config.wizard import ConfigWizard
+from trinitycode.core import TrinityCodeError
+
+# 后台运行时 stdout 行缓冲，避免日志丢失
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+except Exception:
+    pass
+
+
+@click.group(invoke_without_command=True)
+@click.version_option(version="3.2.0")
+@click.pass_context
+def main(ctx: click.Context) -> None:
+    """TrinityCode v3.2 - AI-enhanced automated test generation tool.
+
+    无参数启动 TUI 交互界面，或使用子命令执行具体操作。
+    """
+    # 在主入口加载 .env，避免模块导入时的副作用
+    from dotenv import load_dotenv
+    load_dotenv()
+
+    if ctx.invoked_subcommand is None:
+        # 无子命令，启动 TUI
+        from trinitycode.tui import run_tui
+        run_tui()
+@main.command()
+@click.option("--advanced", is_flag=True, help="Use advanced configuration wizard")
+def init(advanced: bool) -> None:
+    """Initialize TrinityCode configuration with interactive wizard.
+
+    By default, uses simplified 3-step wizard for quick setup.
+    Use --advanced for detailed configuration options.
+    """
+    if advanced:
+        wizard = ConfigWizard()
+        wizard.run()
+    else:
+        wizard = SimpleConfigWizard()
+        wizard.run()
+
+
+@main.command()
+@click.option("--advanced", is_flag=True, help="Use advanced configuration wizard")
+def config(advanced: bool) -> None:
+    """Run configuration wizard to set up TrinityCode.
+
+    By default, uses simplified 3-step wizard for quick setup.
+    Use --advanced for detailed configuration options.
+    """
+    if advanced:
+        wizard = ConfigWizard()
+        wizard.run()
+    else:
+        wizard = SimpleConfigWizard()
+        wizard.run()
+
+
+@main.command()
+@click.argument("source_paths", nargs=-1, type=click.Path(exists=True, path_type=Path))
+def detect(source_paths: tuple[Path, ...]) -> None:
+    """Detect environment and show recommendations.
+
+    SOURCE_PATHS: One or more paths to Python files or directories
+
+    Examples:
+      trinitycode detect src/trinitycode/domain/rules.py
+      trinitycode detect src/
+    """
+    if not source_paths:
+        click.echo("Error: No source paths provided")
+        click.echo("\nUsage: trinitycode detect SOURCE_PATHS")
+        click.echo("\nExamples:")
+        click.echo("  trinitycode detect src/trinitycode/domain/rules.py")
+        click.echo("  trinitycode detect src/")
+        raise click.Abort()
+
+    detector = SmartDetector()
+    report = detector.get_recommendation_report(list(source_paths))
+    click.echo(report)
+
+
+@main.command()
+def presets() -> None:
+    """List all available presets."""
+    preset_manager = PresetManager()
+    preset_names = preset_manager.get_preset_names()
+
+    click.echo("\n" + "=" * 60)
+    click.echo("Available Presets")
+    click.echo("=" * 60)
+
+    for preset_name in preset_names:
+        preset_info = get_preset_info(preset_name)
+        if preset_info:
+            click.echo(f"\n{preset_name}:")
+            click.echo(f"  {preset_info['name']}")
+            click.echo(f"  {preset_info['description']}")
+
+    click.echo("\n" + "=" * 60)
+    click.echo("\n用法：")
+    click.echo("  trinitycode check <project> --preset <preset>")
+    click.echo("\n" + "=" * 60 + "\n")
+
+
+@main.command()
+@click.argument("test_file", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--source", "-s", type=click.Path(exists=True, path_type=Path), help="Source file to test"
+)
+@click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
+def run(test_file: Path, source: Path | None, verbose: bool) -> None:
+    """Run tests and generate report.
+
+    TEST_FILE: Path to test file
+    """
+    click.echo("TrinityCode v3.2")
+    click.echo(f"Running tests: {test_file}")
+
+    # Get settings
+    settings = get_settings()
+    settings.verbose = verbose
+
+    # Run async
+    try:
+        asyncio.run(_run_run(test_file, source, settings))
+    except TrinityCodeError as e:
+        click.echo(f"\nError: {e.message}", err=True)
+        if e.details:
+            click.echo(f"Details: {e.details}", err=True)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        click.echo("\n\nTest execution cancelled by user")
+        sys.exit(130)
+    except FileNotFoundError as e:
+        click.echo(f"\nFile not found: {e.filename}", err=True)
+        sys.exit(1)
+    except PermissionError as e:
+        click.echo(f"\nPermission denied: {e.filename}", err=True)
+        sys.exit(1)
+    except OSError as e:
+        click.echo(f"\nFile system error: {e}", err=True)
+        sys.exit(1)
+    except RuntimeError as e:
+        click.echo(f"\nRuntime error: {e}", err=True)
+        sys.exit(1)
+
+
+async def _run_run(test_file: Path, source: Path | None, settings: Settings) -> None:
+    """Run an existing test file with pytest and print the summary.
+
+    Args:
+        test_file: Test file path
+        source: Source file path（加进 PYTHONPATH，保证被测模块可导入）
+        settings: Settings
+    """
+    import subprocess
+
+    cmd = [sys.executable, "-m", "pytest", str(test_file), "-v", "--tb=short"]
+    env = os.environ.copy()
+    if source is not None:
+        env["PYTHONPATH"] = str(source.parent) + os.pathsep + env.get("PYTHONPATH", "")
+
+    result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=settings.test_timeout)
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    click.echo(output[-4000:] if len(output) > 4000 else output)
+
+    passed = output.count("PASSED")
+    failed = output.count("FAILED")
+    click.echo(f"{'=' * 60}")
+    click.echo(f"Passed: {passed}  Failed: {failed}  (exit code {result.returncode})")
+    click.echo(f"{'=' * 60}")
+    if result.returncode != 0:
+        sys.exit(result.returncode)
+@main.command()
+@click.argument("target_path", type=click.Path(path_type=Path), default=".")
+@click.option("--force", "-f", is_flag=True, help="Overwrite existing .trinitycode directory")
+def attach(target_path: Path, force: bool) -> None:
+    """Attach TrinityCode to a project.
+
+    Creates .trinitycode directory in the target project with:
+    - trinity.db (copied from template)
+    - config.json (API configuration)
+    - output/ (generated files)
+
+    Example:
+      trinitycode attach                    # Attach to current directory
+      trinitycode attach D:/projects/my-app # Attach to specific project
+    """
+    import json
+    import shutil
+    from datetime import datetime
+
+    target_path = target_path.resolve()
+    trinitycode_dir = target_path / ".trinitycode"
+
+    # 模板数据库路径
+    package_template = Path(__file__).parent.parent.parent / ".trinitycode" / "trinity.db"
+
+    # Check if already exists
+    if trinitycode_dir.exists() and not force:
+        click.echo(f"Error: {trinitycode_dir} already exists. Use --force to overwrite.")
+        raise click.Abort()
+
+    # Create directory structure
+    click.echo(f"Attaching TrinityCode to: {target_path}")
+
+    trinitycode_dir.mkdir(parents=True, exist_ok=True)
+    (trinitycode_dir / "output").mkdir(exist_ok=True)
+    (trinitycode_dir / "inspections").mkdir(exist_ok=True)
+
+    # Copy template database
+    if package_template.exists():
+        shutil.copy(package_template, trinitycode_dir / "trinity.db")
+        click.echo("  ✓ Created trinity.db")
+    else:
+        click.echo(f"  ⚠ Template database not found at {package_template}")
+        click.echo(f"  Please copy trinity.db manually to {trinitycode_dir}")
+
+    # Create config.json（不内置供应商——用户自行配置 api_url + api_key + model）
+    config = {
+        "target_path": str(target_path),
+        "created_at": datetime.now().isoformat(),
+    }
+    with open(trinitycode_dir / "config.json", "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+    click.echo("  ✓ Created config.json")
+
+    click.echo("\nTrinityCode attached successfully!")
+    click.echo("\nNext steps:")
+    click.echo(f"  1. Edit {trinitycode_dir}/config.json to configure API")
+    click.echo("  2. Run 'trinitycode inspect' to check system status")
+
+
+@main.command("inspect")
+def inspect_system() -> None:
+    """Run system inspection.
+
+    Checks database, nodes, presets, and templates.
+
+    Example:
+      trinitycode inspect
+    """
+    click.echo("Running inspection...")
+
+    try:
+        from trinitycode.core.trinity.workflow import TrinityEngine
+
+        # 检查数据库
+        db_path = Path(".trinitycode/trinity.db")
+        if not db_path.exists():
+            click.echo("Error: TrinityCode database not found.")
+            click.echo("Please run 'trinitycode attach' first.")
+            raise click.Abort()
+
+        engine = TrinityEngine(db_path=str(db_path), auto_inspect=False)
+        engine.connect()
+        click.echo(f"\n{'=' * 60}")
+        click.echo("System Inspection")
+        click.echo(f"{'=' * 60}")
+        click.echo("Status: PASSED (database connected)")
+        click.echo(f"  Database: {db_path}")
+        click.echo(f"  Nodes: {len(engine.list_nodes())}")
+        click.echo(f"  Presets: {len(engine.list_presets())}")
+        click.echo(f"{'=' * 60}\n")
+        engine.close()
+    except ImportError as e:
+        click.echo(f"Import error: {e}", err=True)
+        raise click.Abort()
+    except Exception as e:
+        click.echo(f"Inspection failed: {e}", err=True)
+        raise click.Abort()
+
+
+@main.command()
+@click.argument("preset_id")
+@click.option("--source", type=click.Path(path_type=Path), required=True, help="Source path")
+@click.option("--output", type=click.Path(path_type=Path), default=None, help="Output path")
+def preset(preset_id: str, source: Path, output: Path | None) -> None:
+    """Run a preset workflow.
+
+    PRESET_ID: The preset to run (e.g., preset_unit_test, preset_code_review)
+
+    Example:
+      trinitycode preset preset_unit_test --source ./src
+      trinitycode preset preset_architecture --source ./
+    """
+    from trinitycode.core.trinity.workflow import TrinityEngine
+
+    db_path = Path(".trinitycode/trinity.db")
+
+    click.echo(f"Running preset: {preset_id}")
+    click.echo(f"Source: {source}")
+
+    engine = TrinityEngine(db_path=str(db_path))
+
+    # Check if preset exists
+    preset_config = engine.get_preset(preset_id)
+    if not preset_config:
+        click.echo(f"Error: Preset '{preset_id}' not found")
+        click.echo("\nAvailable presets:")
+        for p_id in engine.list_presets():
+            click.echo(f"  - {p_id}")
+        raise click.Abort()
+
+    click.echo(f"\nPreset: {preset_config['name']}")
+    click.echo(f"Nodes: {len(preset_config['pipeline'])}")
+
+    click.echo("\nPipeline:")
+    for i, step in enumerate(preset_config['pipeline'], 1):
+        node_id = step.get('node', '?')
+        click.echo(f"  {i}. {node_id}")
+
+    if output is None:
+        output = Path(".trinitycode/output")
+
+    click.echo(f"\nOutput: {output}")
+    click.echo("\nNote: Actual execution requires LLM API configuration.")
+
+    engine.close()
+
+
+@main.command()
+@click.option(
+    "--api-url",
+    type=str,
+    default="",
+    help="OpenAI 兼容接口地址（用户自行配置）",
+)
+@click.option(
+    "--api-key",
+    type=str,
+    default="",
+    help="API Key（从环境变量或 .env 加载）",
+)
+@click.option(
+    "--model",
+    type=str,
+    default="",
+    help="模型名（用户自行配置）",
+)
+@click.option(
+    "--project",
+    "-p",
+    type=click.Path(path_type=Path),
+    default=".",
+    help="Project path",
+)
+def chat(api_url: str, api_key: str, model: str, project: Path) -> None:
+    """Start interactive AI chat session.
+
+    不内置任何供应商——用户自行配置 api_url + api_key + model。
+    优先级：--api-key > 环境变量 > .trinitycode/config.json
+
+    Examples:
+      trinitycode chat --api-url https://api.example.com/v1/chat/completions --api-key sk-xxx --model gpt-4
+      trinitycode chat -p ./my-project
+    """
+    import os
+    from dotenv import load_dotenv
+    load_dotenv()
+
+    # 检查数据库
+    db_path = project / ".trinitycode" / "trinity.db"
+    if not db_path.exists():
+        db_path = Path(".trinitycode/trinity.db")
+
+    if not db_path.exists():
+        click.echo("Error: TrinityCode database not found.")
+        click.echo("\nPlease run 'trinitycode attach' first to initialize the project.")
+        raise click.Abort()
+
+    # API key 优先级：--api-key > 环境变量 > config.json
+    if not api_key:
+        api_key = (
+            os.environ.get("GLM5_API_KEY")
+            or os.environ.get("DASHSCOPE_API_KEY")
+            or os.environ.get("DEEPSEEK_API_KEY")
+            or ""
+        )
+    if not api_url:
+        from trinitycode.core.trinity.audit_runner import load_config
+        cfg = load_config(project)
+        if cfg:
+            api_url = cfg.get("api_url", "")
+            api_key = api_key or cfg.get("api_key", "")
+            model = model or cfg.get("model", "")
+
+    # 启动会话
+    try:
+        click.echo("\n" + "=" * 60)
+        click.echo("TrinityCode AI Assistant")
+        click.echo("=" * 60)
+        if api_url:
+            click.echo(f"API: {api_url}")
+        if model:
+            click.echo(f"Model: {model}")
+        click.echo(f"Project: {project}")
+        click.echo("\nType your message and press Enter. Ctrl+C to exit.")
+        click.echo("=" * 60 + "\n")
+        click.echo("Note: Interactive chat requires API configuration.")
+        click.echo("Use 'trinitycode check <project>' for audit-driven testing.")
+    except KeyboardInterrupt:
+        click.echo("\n\nGoodbye!")
+
+
+
+@main.command()
+@click.argument("node_id")
+@click.option("--input", "-i", "input_json", type=str, help="Input JSON data")
+@click.option("--file", "-f", "input_file", type=click.Path(exists=True, path_type=Path), help="Input JSON file")
+def node(node_id: str, input_json: str | None, input_file: Path | None) -> None:
+    """Execute a single node.
+
+    NODE_ID: The node to execute (e.g., node_function_analyzer)
+
+    Examples:
+      trinitycode node node_function_analyzer -i '{"source_code": "...", "function_name": "foo"}'
+      trinitycode node node_ast_analyzer -f input.json
+    """
+    import asyncio
+    import json as json_module
+    
+    from trinitycode.core.trinity.workflow import TrinityEngine
+    
+    db_path = Path(".trinitycode/trinity.db")
+    
+    if not db_path.exists():
+        click.echo("Error: TrinityCode database not found.")
+        click.echo("Please run 'trinitycode attach' first.")
+        raise click.Abort()
+    
+    # 解析输入
+    input_data = {}
+    if input_json:
+        try:
+            input_data = json_module.loads(input_json)
+        except json_module.JSONDecodeError as e:
+            click.echo(f"Error: Invalid JSON input: {e}")
+            raise click.Abort()
+    elif input_file:
+        try:
+            with open(input_file, "r", encoding="utf-8") as f:
+                input_data = json_module.load(f)
+        except FileNotFoundError:
+            click.echo(f"Error: File not found: {input_file}")
+            raise click.Abort()
+        except PermissionError:
+            click.echo(f"Error: Permission denied: {input_file}")
+            raise click.Abort()
+        except json_module.JSONDecodeError as e:
+            click.echo(f"Error: Invalid JSON in file: {e}")
+            raise click.Abort()
+        except OSError as e:
+            click.echo(f"Error reading file: {e}")
+            raise click.Abort()
+    
+    # 执行
+    click.echo(f"Executing node: {node_id}")
+    
+    engine = TrinityEngine(db_path=str(db_path))
+    
+    try:
+        # 检查节点
+        node_config = engine.get_node(node_id)
+        if not node_config:
+            click.echo(f"Error: Node '{node_id}' not found")
+            click.echo("\nAvailable nodes:")
+            for n_id in engine.list_nodes()[:20]:
+                click.echo(f"  - {n_id}")
+            raise click.Abort()
+        
+        node_name = node_config.get('name', node_id)
+        click.echo(f"Node: {node_name}")
+        
+        # 显示节点输入要求
+        node_spec = engine.get_node_spec(node_id)
+        if node_spec:
+            required = node_spec.get('required_inputs', [])
+            optional = node_spec.get('optional_inputs', [])
+            var_descs = node_spec.get('var_descriptions', {})
+            
+            if required or optional:
+                click.echo("\nInput requirements:")
+                if required:
+                    click.echo("  Required:")
+                    for var in required:
+                        desc = var_descs.get(var, '')
+                        click.echo(f"    - {var}: {desc}" if desc else f"    - {var}")
+                if optional:
+                    click.echo("  Optional:")
+                    for var in optional:
+                        desc = var_descs.get(var, '')
+                        click.echo(f"    - {var}: {desc}" if desc else f"    - {var}")
+        
+        # 显示实际输入
+        if input_data:
+            click.echo(f"\nProvided inputs: {list(input_data.keys())}")
+        
+        # 执行
+        result = asyncio.run(engine.execute_node(node_id, input_data))
+        
+        # 输出结果
+        click.echo(f"\n{'=' * 60}")
+        click.echo("Result")
+        click.echo(f"{'=' * 60}")
+        
+        if result.success:
+            output = result.output
+            if isinstance(output, dict):
+                click.echo(json_module.dumps(output, ensure_ascii=False, indent=2))
+            else:
+                click.echo(str(output))
+        else:
+            click.echo(f"Error: {result.error}")
+        
+        click.echo(f"\nLatency: {result.latency_ms:.0f}ms")
+        click.echo(f"Tokens: {result.tokens_used}")
+        
+    finally:
+        engine.close()
+
+
+@main.command()
+def nodes() -> None:
+    """List all available nodes."""
+    from trinitycode.core.trinity.workflow import TrinityEngine
+    
+    db_path = Path(".trinitycode/trinity.db")
+    
+    if not db_path.exists():
+        click.echo("Error: TrinityCode database not found.")
+        raise click.Abort()
+    
+    engine = TrinityEngine(db_path=str(db_path))
+    
+    try:
+        node_ids = engine.list_nodes()
+        
+        click.echo(f"\n{'=' * 60}")
+        click.echo(f"Available Nodes ({len(node_ids)})")
+        click.echo(f"{'=' * 60}")
+        
+        for node_id in node_ids:
+            node = engine.get_node(node_id)
+            if node:
+                name = node.get("name", "")
+                desc = node.get("description", "")[:50]
+                click.echo(f"\n{node_id}:")
+                if name:
+                    click.echo(f"  Name: {name}")
+                if desc:
+                    click.echo(f"  Description: {desc}...")
+        
+        click.echo(f"\n{'=' * 60}\n")
+        
+    finally:
+        engine.close()
+
+
+@main.command()
+@click.argument("project_path", type=click.Path(exists=True, path_type=Path))
+@click.option("--depth", "-d", type=click.Choice(["quick", "full"]), default="quick", help="检查深度: quick(关键文件) / full(所有文件)")
+@click.option("--no-fix", is_flag=True, help="只查不修，看报告再决定")
+@click.option("--api-key", "-k", type=str, help="API Key")
+@click.option("--api-url", type=str, help="接口地址（OpenAI 兼容格式）")
+@click.option("--model", type=str, help="模型名")
+@click.option("--json", "output_json", is_flag=True, help="输出 JSON（agent 用）")
+@click.option("--timeout", "-t", "file_timeout", type=int, default=600, help="单文件审计超时（秒），超时跳过继续")
+@click.option("--max-tokens", type=int, default=16000, help="LLM 最大 token 数（推理模型思考+代码，16000 起步）")
+@click.option("--thinking-budget", type=int, default=8000, help="推理预算（审计要推理——保留思考但限长度；0=不限制/关思考）")
+@click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度：quick 快扫 / standard 标准 / deep 穷尽")
+@click.option("--resume", is_flag=True, help="从 checkpoint 恢复（跳过已审计的文件）")
+def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: str, model: str, output_json: bool, file_timeout: int, max_tokens: int, thinking_budget: int, intensity: str, resume: bool) -> None:
+    """审计代码：找 bug + 写暴露 bug 的测试 + 修 bug。
+
+    用法：trinitycode check <project_path> [--depth quick|full] [--no-fix]
+
+    产出：tests/ 目录（持久化测试套件）+ 报告（覆盖率 + bug 清单 + 修复状态）
+    """
+    import asyncio
+    import json as _json
+
+    from trinitycode.core.trinity.audit_runner import (
+        scan_project as _scan_project,
+        run_audit as _run_audit,
+        build_summary as _build_summary,
+    )
+
+    # 加载 .env（check 命令也需要）
+    from dotenv import load_dotenv
+    load_dotenv()
+
+    # API key 优先级：--api-key > 环境变量 > .trinitycode/config.json
+    import os
+    if not api_key:
+        api_key = (
+            os.environ.get("GLM5_API_KEY")
+            or os.environ.get("DASHSCOPE_API_KEY")
+            or os.environ.get("DEEPSEEK_API_KEY")
+            or ""
+        )
+
+    # 扫描项目概况（展示用）
+    click.echo(f"扫描项目: {project_path}")
+    project_info = _scan_project(project_path)
+    click.echo(f"  文件: {project_info['total_files']}  函数: {project_info['total_functions']}  类: {project_info['total_classes']}")
+
+    # 跑审计——调 audit_runner
+    def _on_progress(result):
+        # 有 error（超时/异常/空响应）一律 ✗——之前超时也显示 ✓，误导
+        if result.get("error"):
+            icon = "✗"
+        else:
+            icon = "✓" if result.get("failed", 0) == 0 else "✗"
+        click.echo(
+            f"  [{len(_results_cache):>3}] "
+            f"{icon} {result['file']:<30} "
+            f"通过 {result.get('passed', 0):<4} 失败 {result.get('failed', 0):<4}"
+        )
+
+    _results_cache: list = []
+    _total_files = len(project_info.get("key_files", [])) or 10
+
+    results = asyncio.run(_run_audit(
+        project_path=project_path,
+        api_key=api_key,
+        api_url=api_url,
+        model=model,
+        depth=depth,
+        file_timeout=file_timeout,
+        max_tokens=max_tokens,
+        thinking_budget=thinking_budget if thinking_budget > 0 else None,
+        intensity=intensity,
+        resume=resume,
+        on_progress=lambda r: _results_cache.append(r) or _on_progress(r),
+    ))
+
+    # 汇总——调 audit_runner.build_summary
+    summary = _build_summary(results)
+
+    # 落盘审计报告（agent 消费的修复清单）
+    try:
+        from trinitycode.core.trinity.audit_report import write_audit_report
+
+        report_path = write_audit_report(results, project_path)
+        click.echo(f"  审计报告: {report_path}")
+    except Exception as e:
+        click.echo(f"  ⚠ 审计报告落盘失败: {e}", err=True)
+
+    if output_json:
+        output = {
+            **summary,
+            "results": results,
+        }
+        click.echo(_json.dumps(output, ensure_ascii=False, indent=2))
+    else:
+        click.echo(f"\n{'=' * 60}")
+        click.echo("审计完成")
+        click.echo(f"  审计文件: {summary['total_files']}")
+        click.echo(f"  测试通过: {summary['passed']}")
+        click.echo(f"  测试失败: {summary['failed']}")
+        click.echo(f"  发现 bug: {summary['bugs_found']}")
+        click.echo(f"  测试套件: {summary['test_files']} 文件")
+        click.echo(f"  覆盖率: {summary['avg_coverage']:.1f}%")
+        tk = summary.get("tokens", {})
+        if tk.get("calls"):
+            click.echo(f"  token: {tk['total']:,}（调用 {tk['calls']} 次"
+                       f"，推理 {tk['reasoning']:,}，占 {tk['reasoning_share']:.0%}）")
+        click.echo(f"{'=' * 60}")
+        for r in results:
+            icon = "✓" if r["failed"] == 0 else "✗"
+            tk = r.get("tokens", {})
+            tok_str = f"token {tk.get('prompt_tokens', 0) + tk.get('completion_tokens', 0):,}" if tk.get("calls") else ""
+            click.echo(f"  {icon} {r['file']:<30} 通过 {r['passed']:<4} 失败 {r['failed']:<4} 覆盖率 {r['coverage']:.0f}% {tok_str}")
+
+
+@main.command()
+@click.argument("project_path", type=click.Path(exists=True, path_type=Path))
+def structure(project_path: Path) -> None:
+    """静态结构报告：上帝文件/复杂度热点（纯 AST，零 LLM）。"""
+    from trinitycode.core.trinity.structure_report import write_structure_report
+
+    click.echo(f"扫描结构: {project_path}")
+    try:
+        path = write_structure_report(project_path)
+        click.echo(f"结构报告: {path}")
+    except Exception as e:
+        click.echo(f"结构扫描失败: {e}", err=True)
+        sys.exit(1)
+
+
+@main.command()
+@click.argument("project_path", type=click.Path(exists=True, path_type=Path))
+def report(project_path: Path) -> None:
+    """从 checkpoint 生成审计报告（agent 修复清单）。"""
+    from trinitycode.core.trinity.audit_report import load_checkpoint, write_audit_report
+
+    results = load_checkpoint(project_path)
+    if not results:
+        click.echo("没有 checkpoint——先跑 trinitycode check <project>", err=True)
+        sys.exit(1)
+    path = write_audit_report(results, project_path)
+    click.echo(f"审计报告: {path}")
+
+
+@main.command()
+@click.argument("project_path", type=click.Path(exists=True, path_type=Path))
+def status(project_path: Path) -> None:
+    """查询审计进度——后台跑的 check 随时可查（读 checkpoint）。
+
+    用法：trinitycode status <project_path>
+    显示每文件 通过/失败/覆盖率 + 汇总（跑了多少、几个发现、几个超时）。
+    """
+    from trinitycode.core.trinity.audit_report import load_checkpoint
+
+    results = load_checkpoint(project_path)
+    if not results:
+        click.echo("还没有 checkpoint——先跑 trinitycode check <project>")
+        return
+    total = len(results)
+    passed = sum(r.get("passed", 0) for r in results)
+    failed = sum(r.get("failed", 0) for r in results)
+    errored = [r for r in results if r.get("error")]
+    click.echo(f"审计进度: {total} 文件已审")
+    click.echo(f"  测试通过 {passed} / 发现 bug {failed}")
+    if errored:
+        click.echo(f"  超时/错误 {len(errored)} 个（resume 会重审）:")
+        for r in errored:
+            click.echo(f"    ✗ {r.get('rel_path') or r.get('file')}: "
+                        f"{(r.get('error') or '')[:50]}")
+    for r in results:
+        icon = "✓" if not r.get("error") and r.get("failed", 0) == 0 else "✗"
+        click.echo(f"  {icon} {r.get('rel_path') or r.get('file', ''):<40} "
+                    f"通过 {r.get('passed', 0):<4} 失败 {r.get('failed', 0):<4} "
+                    f"覆盖 {r.get('coverage', 0):.0f}%")
+    click.echo("hint: 跑完跑 trinitycode report <project> 生成修复清单；"
+                "断点续跑 trinitycode check <project> --resume")
+
+
+@main.command()
+def commands() -> None:
+    """列出所有可用命令（agent 发现用）。"""
+    click.echo("TrinityCode v3.2 可用命令：")
+    click.echo("")
+    click.echo("  check <project>          审计代码：找 bug + 写测试 + 修 bug")
+    click.echo("  structure <project>     静态结构报告：上帝文件/复杂度热点（零 LLM）")
+    click.echo("  report <project>         从 checkpoint 生成审计报告（修复清单）")
+    click.echo("  status <project>         查审计进度（后台跑随时查）")
+    click.echo("  run <test_file>          跑单个测试文件（pytest）")
+    click.echo("  init                     初始化配置")
+    click.echo("  config                   运行配置向导")
+    click.echo("  detect                   检测环境")
+    click.echo("  presets                  列出预设")
+    click.echo("  inspect                  系统检修（连接检查 + 节点/预设统计）")
+    click.echo("  attach                   初始化/检查数据库")
+    click.echo("  node <id>                执行单个工作流节点")
+    click.echo("  nodes                    列出所有工作流节点")
+    click.echo("  preset <id>              查看预设工作流")
+    click.echo("  chat                     交互对话（占位，未接入会话后端）")
+    click.echo("  commands                 列出所有命令（本命令）")
+    click.echo("  help <command>           查看某命令用法")
+
+
+@main.command()
+@click.argument("command_name", type=click.Choice(["check", "structure", "report", "status", "run", "init", "config", "detect", "presets", "attach", "inspect", "node", "nodes", "preset", "commands"]))
+def help(command_name: str) -> None:
+    """查看某命令的用法。"""
+    help_texts = {
+        "check": "审计代码：trinitycode check <project_path> [--depth quick|full] [--timeout SECONDS] [--max-tokens N] [--api-key KEY] [--json]\n  找 bug + 写暴露 bug 的测试 + 修 bug",
+        "structure": "结构报告：trinitycode structure <project_path>\n  上帝文件/复杂度热点（纯 AST，零 LLM）",
+        "report": "审计报告：trinitycode report <project_path>\n  从 checkpoint 生成 agent 修复清单",
+        "status": "查进度：trinitycode status <project_path>\n  后台跑的 check 随时查（每文件通过/失败/覆盖）",
+        "run": "跑测试：trinitycode run <test_file> [--source <src>]\n  用 pytest 跑单个已有测试文件",
+        "init": "初始化配置：trinitycode init\n  交互式配置向导",
+        "config": "配置向导：trinitycode config\n  运行配置向导",
+        "detect": "检测环境：trinitycode detect <source_paths>\n  环境检测 + 推荐配置",
+        "presets": "列出预设：trinitycode presets\n  可用预设列表",
+        "attach": "初始化数据库：trinitycode attach\n  建库/检查 .trinitycode/trinity.db",
+        "inspect": "系统检修：trinitycode inspect\n  数据库连接 + 节点/预设统计",
+        "node": "执行节点：trinitycode node <node_id> [-i JSON | -f FILE]\n  执行单个工作流节点",
+        "nodes": "列节点：trinitycode nodes\n  所有可用工作流节点",
+        "preset": "查看预设：trinitycode preset <preset_id> --source ./src\n  预设管道结构",
+        "commands": "列出所有命令：trinitycode commands\n  Agent 发现用",
+    }
+    click.echo(help_texts.get(command_name, "未知命令"))
+
+
+if __name__ == "__main__":
+    main()

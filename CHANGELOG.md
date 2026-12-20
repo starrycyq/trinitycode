@@ -1,0 +1,634 @@
+# 更新日志
+
+所有重要的项目更改都将记录在此文件中。
+
+## v3.2.0（未发布）
+
+### 全量自审计 run 实测修复（2026-12-20）
+
+第一次以 `--depth full` 审自己全部源码（88 文件），暴露并修复：
+
+- **timeout 保底**：units/rules.py、units/execute.py（函数少但密集）与 engine.py（mega）都在 600s 超时——多轮审计实际要 60+ 分钟，对象数公式覆盖不了"函数少、体量大"的文件。多轮档（standard/deep/coverage）保底 3600s，quick 不保底，上限放宽到 5400s
+- **档位单一来源**：执行档位（quick/standard/deep/coverage）原只在 `audit_one` 内计算，audit_runner 的超时保底拿不到——抽成 `dispatch.pick_execution_tier()`，两处共用，阈值不再两处漂移
+- **超时显示 bug**：CLI 进度行按"失败数=0"画 ✓，超时/异常文件也显示 ✓——改为有 error 一律 ✗；进度总数误用 key_files 数（显示 15/88）改为只显示已完成数
+- **计费污染第三次确认**：qwen4-max（欠费）→ glm-5.4（额度耗尽）→ deepseek-v4.1-flash-1214（免费额度耗尽，HTTP 403 insufficient_quota）——prompts.py 的"LLM 连续空响应"又是计费拒绝，不是模型能力。**任何"空响应"结论前必须先查原始 HTTP 状态码**
+- **进程存活**：exec_command 前台会话约 25 分钟杀子进程（两次 run 分别 24.8/30 分钟无声死亡、无报错无 checkpoint）——长审计必须 `Start-Process` 脱离会话启动（实测存活 50 分钟+），用文件轮询代替管道
+- **旧 run 误判澄清**：trinity_final"神秘死亡"实为 8:59 启动的 glm-5.4 `--resume` 进程一直活着（额度耗尽后空转重试），锁住目录造成"产物存在但无 checkpoint"的假象；已终止并回收
+
+### token 计数模块（2026-12-20，额度消耗可见性）
+
+用户反馈：3 个模型 3M 免费额度"什么都没跑出来就没了"，怀疑推理 token 计费吃掉了额度，且全程无可见性。根因确认：`_CurlLLMAdapter` 拿到响应后**直接丢弃 usage 字段**——token 消耗全程不可见。修复：
+
+- `adapters.py`：`LLMResponse` 加 `reasoning_tokens` 字段；`BaseAdapter._total_usage` 加 reasoning 维度
+- `tui/app.py` adapter：`_parse_usage()` 静态方法解析 usage（含 `completion_tokens_details.reasoning_tokens`），**空响应也记账**（烧了就是烧了）；`get_usage()`/`reset_usage()` 快照接口
+- `audit_runner.py`：每个文件审计前后快照 adapter 用量 → 按文件归因进 checkpoint（超时/异常文件的消耗也如实记）；`build_summary` 聚合总量 + 推理占比
+- `cli.py` / `audit_report.py`：汇总与逐文件清单显示 token（总量、调用次数、推理占比）——直接验证"推理吃额度"猜想
+- 8 项单元测试（`tests/test_token_counting.py`）：usage 解析（完整/缺失/畸形/details 非 dict）、累计与重置、LLMResponse 字段、build_summary 聚合
+- 实测确认：Xing4.1-Preview 端点 usage 含 reasoning_tokens（冒烟 45/53）——该维度在此端点可用
+
+### 映射表架构（audit_flow）
+
+将审计流程重构为"映射表 + 唯一编排器"：六个审计策略（unit/module/class/mock/async/circular）共用一份编排代码，场景差异全部收进 `audit_flow/spec.py` 的数据，新增策略只需加一行数据。
+
+- `spec.py` — `StrategySpec` 数据类 + 6 个策略映射（module 与 unit 同一套逐函数审计、仅关闭 AST 分析；对象粒度/概念段/审计重点/模板/骨架开关/覆盖率开关/嵌套支持/async 感知/分析钩子）
+- `units/` — 基础单元：信息（info）、规则（rules）、LLM 调用（llm）、执行（execute）、提示词（prompts）
+- `engine.py` — 唯一编排器 `run_strategy()`（约 250 行，替代原 5×400 行重复流程）
+- `flows.py` — 兼容出口，`run_unit_flow` 等函数签名不变
+- 删除旧 5 个 flow 文件与 common.py（已并入 units/）
+
+### 审计质量机制
+
+- **弱断言按测试函数整体判断**：只有"一个测试函数里全部断言都不验证具体值"才拦截，对象单例场景的 `is not None` 辅助检查不再误伤
+- **断言写正确行为**：发现缺陷时断言业务期望值，禁止断言错误行为（防把 bug 固化成契约）
+- **失败分类**：按 traceback 帧判定异常起源——源码内=健壮性发现（保留为失败测试），测试文件/mock 库内=测试 bug（回馈修正）；pytest 8 汇总行不带原因时同样能分类
+- **strip 机械兜底**：反馈轮（最多 2 轮）修不净的测试自身异常，按名剔除后重跑，交付文件只留真发现
+- **合并级把关**：跨块干扰（mock/env 泄漏）导致的测试失败在合并后识别并剔除，循环到收敛
+- **嵌套函数支持**：嵌套定义无法直接 import，prompt 注入内联复制说明并放行其名字
+- **compile 级语法验证**：`ast.parse` 不查多重星号赋值等错误，验证器与最终防线改用 `compile()` 全量校验
+- **patch 目标检查**：验证阶段拦截"patch 函数参数名/局部变量"的测试侧错误
+- **覆盖率补测**：补测代码验证失败时带错误重试；大文件统计超时优雅降级
+- **执行器统计口径**：pytest 汇总行优先解析（`-v` 模式下 FAILED 重复计数导致 20 vs 10）
+
+### 实测数据（真实 LLM，agnes-2.5-flash）
+
+| 策略 | 目标 | 结果 |
+|------|------|------|
+| unit | settings.py | 3/3 函数，28 通过 / 3 真发现，80.5% 覆盖 |
+| class | file_security.py | 35 通过 / 2 真发现，91.5% 覆盖 |
+| mock | test_dispatcher.py | 22/22 函数，174 通过 / 54 真发现 |
+| async | audit_runner.py | 11/11 函数（含嵌套大函数），57 通过 / 38 真发现 |
+| circular | 循环导入夹具 | 4 通过 / 2 真发现 |
+
+### 多语言接入（langs.py + dispatch.py，audit_flow 全语言）
+
+- `langs.py` — 语言映射表 `LangProfile`（模板/导入行/落盘位置/执行器），Python/JS/TS/Rust/Go/Java/Zig 七种语言
+- `dispatch.py` — 调度层：策略选择（含 module/chunk/skip）、大文件分块递归、风险预过滤（LOW+复杂度≤2 跳过）
+- `engine_v2.py` 删除：工程能力拆到 `store.py`（DB/模板/预设读取）+ `workflow.py`（节点/预设 LLM 工作流），
+  3200+ 行测试生成编排主体全部废弃，audit_runner 直连 dispatch.audit_one
+- 扫描层：Zig 语言支持（FnProto/ContainerDecl 独立提取器）、TS 用 typescript 语法解析（此前误用 javascript 解析器
+  导致 TS 文件只能提取到 1/5 函数）、Rust/Go/TS/Zig 记录导出可见性 is_public
+- 执行器重写：
+  - JS/TS 改用 `node --test`（Node 22+ 原生类型擦除，免装 jest——环境无 jest 依赖，原执行器必然报错）
+  - Rust 走 crate 级 `cargo test --manifest-path`（跳过 workspace 根），Windows 自动从 vcvars64.bat 抓 MSVC 环境
+  - Go 同包落盘（测试文件与源码同目录），`-run ^TestAudit` 只跑本次生成的测试
+  - 新增 `zig_test_executor`（测试文件与源码同目录，`--test-filter "audit:"` 过滤）
+- 合并去重：各对象测试的 import/package/const 头部声明按语言去重（JS 重复 import 重声明、
+  Go 的 import 必须在声明前、Zig 重复 const），否则合并文件编译不过
+- Java：测试文件与源码同目录（同 package 访问 package-private），javac 把源码和测试一起编译（-sourcepath 部分场景不生效），
+  用 junit-platform-console-standalone 的 --select-class 精确执行（--scan-class-path 不跟随 -cp），编译产物目录用完即删；
+  jar 放 ~/.trinitycode/lib/ 或设 TRINITYCODE_JUNIT_JAR，缺 jar 返回明确的下载指引
+- 非 Python 失败分类：编译错误行原文回传给 LLM 定位；ANSI 颜色码剥离后计数
+
+### 多语言实测（真实项目文件 + 真实 LLM agnes-2.5-flash）
+
+| 语言 | 项目/文件 | 结果 |
+|------|-----------|------|
+| TypeScript | opengenerate/ui/pc_manager `format.ts` | 39 通过 / 19 真发现 |
+| Go | simpleai `internal/ctx/manager.go` | 25 通过 / 23 真发现 |
+| Rust | aibridge-core `agents/utils.rs` | 8 通过 / 2 真发现（base 内部重复未去重） |
+| Zig | zterm `src/core/json_utils.zig` | 执行器/过滤/反馈链路打通；agnes-2.5-flash 生成的 Zig 0.16 代码仍有语法错误，待强模型验证 |
+| Java | 无本地夹具 | 仅 spec + 执行器就绪，未实测 |
+
+### 子智能体审查修复（两轮独立审查后落地）
+
+**旧代码残留（架构审查）**
+
+- `store.py` / `workflow.py`：拆分时丢失的 `re` / `time` / `Path` / `Callable` import 补齐（此前 `trinitycode node` 的模板渲染链路一跑就 NameError）
+- `workflow.py`：删除引用不存在模块（atom / node / infrastructure_atoms）的"内存注册路径"死代码，执行只剩 DB 直读路径；上下文管理器类型注解修正
+- `cli.py`：`run` 命令重写（原来按已删除的旧"执行器对象" API 写，一执行必崩，改为直接跑 pytest）；删除引用不存在模块的 `_run_chat_session` 死函数与 `init --skip-arch` 空转块；`inspect` 去掉从未生效的 `--full/--save` 死参数；`commands`/`help` 修正为真实命令清单（原来宣传不存在的 `test`/`report`/`generate`）；版本文案 3.1 → 3.2
+- `test_dispatcher.py`：TEST_FRAMEWORK 死字典里的 "jest" 表述改为实际实现（node:test）
+- `local_executors.py`：补 `tempfile` import（node 执行器无 test_path 时的 NameError）
+- README 版本号同步 3.2.0
+
+**多语言链路（实现审查）**
+
+- 导出可见性过滤落地：Rust/JS/TS/Zig 的非导出对象在引擎层跳过（此前照样生成必然编译失败的测试，白烧 LLM 轮次）；Go/Java 同包可访问不过滤
+- Java 命名链路统一：类名口径 `<Obj>AuditTest` 注入 prompt（`{name_camel}` 占位符此前原样泄漏），合并改为每对象独立文件（public 类名必须等于文件名，此前取 last 丢弃其余对象）；javac 加 `-encoding UTF-8`
+- Python 非 src 布局的 module 推断修正（扁平包 `proj/myproj/mod.py` → `myproj.mod`，此前坍缩成 `mod` 导致包内导入系统性失败）
+- pytest 执行器接受 layout 的 `test_path`（此前与 merge/coverage 各写各的路径，非 src 布局会出两份交付物）
+- JS/TS 合并去重改语句级状态机（多行 import 此前会被拆散留悬空续行）；zig 头部去重保留
+- `chunk_file` 的 7 元组解包死雷修复（一到大文件分块就 ValueError）
+- 执行调用全部丢进线程池（`asyncio.to_thread`）——此前同步 subprocess 阻塞事件循环，3 路并发实际串行、file_timeout 打不断正在跑的 cargo
+- Rust `RUSTFLAGS` 追加而非覆盖（不破坏用户 flags 与增量缓存）；node --test 显式 `--test-reporter=spec`；go test 加 `-vet=off`；subprocess 统一 `encoding="utf-8", errors="replace"`（中文 Windows 下 UnicodeDecodeError）
+- TS 测试侧标记缩窄（裸 `TypeError` 会把源码真 bug 判成测试写错）；`_balanced` 支持 `/* */` 块注释
+- `run_audit` 排除本工具生成的 `*_audit_test.go/.zig`、`*AuditTest.java`、`.test.js/.ts`（防递归审计"测试的测试"）
+- `choose_strategy` 对不支持语言（ruby/csharp/c/cpp）显式 skip（此前静默回退 python 模板生成"C# 的 pytest"）
+- `_format_history`/`clear_history` 重建（拆分时丢失，construct 的 history 选项依赖它）
+
+### 依赖清理
+
+- `pyproject.toml` 删除三个声明了但全仓库零 import 的死依赖：`rich`（textual 自带的传递依赖）、`httpx`（LLM 调用走 curl.exe，从未用过 httpx）、`aiosqlite`（sqlite 全部走标准库 `sqlite3`）
+- `test_dispatcher.py` 删除零引用的 `ScanReport` 死类；全仓库 ruff F401/F811/F841/F541 清零（27 处未使用 import/变量，含 `spec.py` 的 `field`、tui 的 6 个未使用 widget import）
+- 前文"五个审计场景"修正为六个策略×七种语言
+
+### 映射表全组合矩阵测试（24 格）+ 矩阵挖出的真 bug 修复
+
+- 新增 `tests/test_matrix_combinations.py`：策略 × 语言 × 上下文驱动路径的参数化矩阵——
+  13 格「策略分派 + prompt 上下文正确性」（每格断言：正确策略、prompt 含该组合全部必需信息、
+  无跨语言串台）、6 格「布局计算」（各语言真实路径形态下的落盘位置）、5 格「导出可见性过滤」
+- 矩阵挖出并修复的真 bug：
+  - `_ts_is_public` 不识别 `export { f }` 声明块形态（函数节点 parent 链不含 export_clause，
+    只认 `export function` 前缀）——整文件被误判全非导出而跳过
+  - `choose_strategy` 对非 Python 的「有类文件」分派 unit 而非 class（Java 类文件被当函数文件审计）
+  - 非导出函数全部 skip 的路径缺失（此前照样进引擎烧 LLM 轮次）
+  - Zig 函数源码丢 `pub` 前缀（decl.text 不含独立 pub token，LLM 看到的签名与真实源码不一致）
+  - class 策略的 `gen_requirements`/`key_principles` 写死 pytest 表述，非 Python 语言串台
+    （Java 类审计的 prompt 同时出现 JUnit 与 pytest 指令）
+- prompt 装配修正：非 Python 语言不再注入策略的概念段（Python 语境）与 Python 专属原则行；
+  反馈尾巴去掉 Python 专属的 mock/patch 与对象断言措辞（改为语言中性的断言要求）
+
+### 「特殊讲解」审查结论（对 prompt 注入的过堂）
+
+逐条核对 langs.py 注入的环境说明，区分「语言通则」（保留）与「为当时测试开的口子」（已收敛）：
+
+| 注入内容 | 判定 | 处理 |
+|----------|------|------|
+| Zig 0.16 的 ArrayList unmanaged / for 循环语法 / writer 必须 pub | **语言通则**——Zig 0.16 的真实 API 变化，对任何 Zig 项目都成立 | 保留 |
+| JUnit 5 console-standalone 的 jar 位置指引 | **工具链通则**——执行器实现决定的固定行为 | 保留（错误信息里，不在 prompt） |
+| TS 导入必须带 .ts 后缀 | **语言通则**——node:test 跑 TS 的要求 | 保留 |
+| Go 同包不需要 import | **语言通则** | 保留 |
+| Rust 导入必须 use crate:: + 找 crate 名 | **语言通则** | 保留 |
+
+结论：**没有为单一测试开的口子留在映射表里**——之前实测中加入的讲解都属于语言本身的真实约束，
+不依赖特定夹具。唯一环境特定的（zig 0.16 版本号）已标注版本来源，将来 zig 升级只改
+langs.py 一处数据。
+
+### 映射表真实 LLM 抽样（12 格矩阵接入 agnes-2.5-flash 全链）
+
+| 格 | 策略 | 结果 | 判定 |
+|----|------|------|------|
+| unit/python | unit | 8 通过 / 3 真发现 | ✓ 引擎全链正常 |
+| module/python | module | 68 通过 / 1 真发现 | ✓ |
+| class/python | class | 13 通过 / 0 失败 | ✓ |
+| async/python | async | 预过滤跳过（LOW 风险） | ✓ 分派由单元矩阵验证 |
+| mock/python | mock | 预过滤跳过（LOW 风险） | ✓ 同上 |
+| unit/typescript | module | 900s 超时 / 9 次 LLM 调用 | 引擎链路正确（生成→验证→反馈循环都在跑），弱模型在 5 函数文件上烧轮次 |
+| skip/typescript | skip | 零 LLM 调用 | ✓ |
+| unit/rust | module | 8 通过 / 3 真发现 | ✓ |
+| skip/rust | skip | 零 LLM 调用 | ✓ |
+| module/go | module | 构建失败（弱模型 Go 语法错误） | 引擎按测试侧问题正确回馈；模型质量问题 |
+| unit/zig | unit | 空响应 ×6（527s） | 弱模型空响应；引擎验证/反馈正常 |
+| class/java | class | 空响应 ×3（353s） | **分派 bug 本轮修复**（此前 Java 类文件被误跳）；class 策略链路正确 |
+
+抽样挖出并修复的真 bug：Java/Kotlin 类文件的方法都是类的成员（package-private 也只能经类访问），
+方法级 is_public 判定无意义——有类即走 class 策略（此前 10 个 package-private 方法被误判全非导出整文件跳过）。
+
+### 强模型复测（魔搭 Qwen/Qwen3.8-27B）
+
+四个受弱模型限制的语言换强模型复测（token 可用模型里 DeepSeek-V4-Pro/GLM-5.2/Kimi 均无 provider，
+Qwen3.8-27B 是最强通用代码模型）：
+
+| 格 | 结果 | 判定 |
+|----|------|------|
+| class/java | **6 失败 = 真发现**（379s，13 次调用） | ✓ **生成质量问题确认解决**——LLM 写出暴露 `cur_bits` 编码后为负的测试，真编译真执行真失败 |
+| unit/typescript | 900s 超时 / 3 次调用 | 瓶颈从「生成质量」变成「强模型单轮延迟」——5 函数文件多对象多轮，强模型每轮更慢 |
+| module/go | 900s 超时 / 6 次调用 | 同上 |
+| unit/zig | 900s 超时 / 11 次调用 | 同上 |
+
+结论更新：
+- **生成质量问题被强模型证实解决**（Java 格从空响应变成真发现）
+- TS/Go/Zig 的剩余瓶颈是**性能而非架构**——强模型延迟高，多对象文件在 900s 内跑不完；
+  这是 per-file timeout / 并发调优问题，不是映射表问题
+- 引擎链路（扫描→分派→prompt→生成→验证→执行→反馈）在弱/强两种模型下均按设计工作
+
+### qwen4-max 实测（阿里百炼，真实旗舰模型）
+
+四个受弱模型限制的语言换 qwen4-max（阿里百炼 compatible-mode）复测：
+
+| 格 | 结果 | 判定 |
+|----|------|------|
+| unit/typescript | **16 通过 / 10 失败 = 真发现**（593s，9 次调用） | ✓ **生成质量确认解决**——formatTime 全套边界测试，恰好 60000ms/3600000ms 的临界 bug 被真发现 |
+| module/go | 0 通过 / 0 失败，570s，24 次调用，语法不配平被验证器拦截 | 模型生成 Go 语法错——验证器按测试侧问题正确回馈；模型质量仍不稳 |
+| unit/zig | 900s 超时 / 30 次调用 | 性能瓶颈：强模型烧轮次 |
+| class/java | 0 通过 / 0 失败，621s，33 次调用，**空响应** | 长 prompt 问题——class 策略 prompt 含整个类源码 + 10 方法源码，旗舰模型也返回空 |
+
+结论：qwen4-max 在 TS 格产出真发现（生成质量问题确认解决）；Java 空响应暴露**长 prompt 问题**——
+class 策略把整个类+所有方法源码塞进一个 prompt，prompt 过长时连旗舰模型都返回空；
+Zig/Go 的瓶颈是性能（烧轮次/语法质量）。上述三处 engine 修复已落地（见下节）。
+
+### 报告模块（交付物补全——用户看不懂测试文件，报告给 agent 修）
+
+- `audit_report.py`——审计报告（agent 消费）：修复清单表（文件/策略/失败数/首个错误=业务期望 vs 实际）+ 逐文件详情 + 给修复 agent 的操作指引（修 source、跑测试红转绿、不许改测试文件）；`check` 审计完自动落盘 `.trinitycode/audit_report.md`，`report` 命令从 checkpoint 重建；checkpoint 结果补 `strategy` 字段
+- `structure_report.py`——静态结构报告（纯 AST 零 LLM 秒级）：总览 + 上帝文件（>500 行 / >30 函数 / >8 类）+ 上帝函数（复杂度 >15）+ 拆分建议；`structure` CLI 命令
+- 实测（trinitycode 自身）：结构报告扫出 11 个上帝文件（自己的 cli.py/langs.py 也在列，工具审计自己诚实）；审计报告 CLI 往返（checkpoint→markdown）验证通过
+- 顺带修：`.temp`/`.trinitycode` 等目录此前会被结构扫描和审计扫描误扫（临时脚本被当上帝文件 41950 行）——两套扫描的排除规则补齐
+
+### engine 三处修复（qwen4-max 实测暴露的问题）
+
+- **空响应快速失败**：`generate_validated` 首调空 → 重试 1 次 → 仍空立即返回错误，不再烧 max_retries 轮（此前 Java 格空响应烧了 33 轮才发现；实测验证 2 次调用即放弃）
+- **长源码截断**：函数/类源码超 8000 字符截断并标注（引擎重写时丢了旧版的截断行为；防 prompt 过长导致模型空响应——Java class 策略的教训）
+- **timeout 默认 300s → 600s**：强模型单轮延迟高（qwen4-max TS 格 593s/9 调用），300s 默认太紧；CLI `--timeout` 与 audit_runner `_FILE_TIMEOUT` 同步调大
+
+### 端到端闭环实测（报告 → 修复 → 红转绿）
+
+小项目（2 文件、2 个已知 bug：avg 除零 / normalize 不折叠内部空格）全链实测，两轮模型：
+
+1. **审计**：LLM 读源码 → 生成 pytest 测试 → 红（两 bug 都被生成的测试抓住；测试注释明确写出 bug 分析——"Bug #1（致命）: return total / 0 而非 total / count"）
+2. **报告**：`.trinitycode/audit_report.md` 落盘（修复清单 + 操作指引）
+3. **修复**：只凭报告的「业务期望」修 source（avg 除零 → total/count；normalize → 折叠空白）
+4. **验证**：重跑测试全绿——红转绿闭环成立（魔搭 Qwen4-35B：10 红 → 27 绿；百炼 qwen4-35b-a3b：5 红 → 17 绿）
+
+闭环过程中挖出并修复的真 bug：**pytest 执行器 PYTHONPATH 缺项目根**——只加 src/ 与文件父目录，
+扁平包项目（`e2eproj/` 直接放项目根，无 src/ 布局）审计时必然 `ModuleNotFoundError: No module named 'e2eproj'`
+（手动重跑正常是 pytest rootdir 机制兜底）——补 `_infer_project_root(file_path)` 进 PYTHONPATH。
+
+额度说明：阿里百炼 key 免费额度曾耗尽（`insufficient_quota`）导致 qwen4-max 空响应——计费问题；
+恢复后 qwen4-35b-a3b / glm-5.4 / deepseek-v4.1-flash-1214 均实测可用（decision-model 是 URL 问题）。
+
+### 四语言链路实测收口（TS/Go/Zig/Java，qwen4-35b-a3b 百炼）
+
+| 格 | 结果 | 判定 |
+|----|------|------|
+| unit/typescript | 8 通过 / 5 失败 = 真发现（856s，6 次调用） | ✓ 链路通 + 真实产物（formatTime 临界 bug、TB 上限缺失） |
+| module/go | 900s 超时 / 21 次调用 | 链路通（生成→验证→执行全在工作），文件大+模型延迟跑不完 |
+| unit/zig | 空响应 ×25（725s，快速失败生效） | 链路通，模型在该文件没产出 |
+| class/java | 空响应 ×27（319s，快速失败生效） | 链路通，模型在该文件没产出 |
+
+**收口结论**：六语言链路全部跑通（扫描→分派→prompt→生成→验证→执行→反馈→报告）；
+Python/TS/Rust/Java 有真实产物（真发现），Go/Zig 链路在工作但模型在这些文件上没产出可跑测试
+（生成质量/延迟瓶颈——验证器空响应快速失败、执行器、分类全部按设计工作）。
+TS 产物验证：13 个测试 + bug 分析注释（真发现）。
+
+### 成果不蒸发三修（Go/Zig 没产出的根因——系统丢成果）
+
+深挖响应文件发现：Go 格模型实际找到了 **7 个真 bug**（带业务分析），但测试代码被截断
+（分析吃 token），验证失败后**整份代码丢弃**——分析蒸发。三个系统缺陷全修：
+
+- **收获分析**（`rules.harvest_bug_analysis`）：验证失败时从生成的代码提取 bug 分析注释进报告——
+  即使测试没写完，bug 清单留得住（实测：真实 Go 响应 8 条分析全提出）。贯通
+  `generate_validated` 三元组返回 → engine 收集 → TestReport.bug_analysis → checkpoint → 审计报告
+- **反馈瘦身**（`llm._code_head`）：重试/反馈 prompt 只带上轮代码**前 30 行** + 错误——
+  防 prompt 膨胀（Go 实测滚到 13824 字符 → 21 轮超时）
+- **prompt 输出顺序**（`prompts.build_prompt`）：统一要求"先写测试函数，分析简短（1-2 行）"——
+  防分析吃 token 导致测试写不完
+
+Go 格复测（qwen4-35b-a3b）：prompt 修复 + token 8000 + 冲突退化 + harvest 时机全生效——
+**Go 格产出真发现：40 通过 / 17 失败（真 bug：空 workspaceDir 退化为相对路径、路径穿越未归一化等）
++ 48 条收获分析**。冲突退化按预期工作（7 个对象写独立文件 manager_audit_test_0..6.go）。
+
+剩余毛刺：per-object 文件的测试函数名可能跨文件重名（模型两处都写 TestAuditClearPartial...），
+整包 `go test` 编译时重名——审计自身的逐文件计数不受影响（40/17），但用户手动整包跑测试会看到重名。
+修法候选：per-object 文件执行后清理、或 prompt 要求测试名带对象前缀。
+
+### 反馈瘦身重设计 + Zig 突破（推理模型思考吃 token 的根因）
+
+**反馈瘦身重设计**（用户指出"只带前 30 行是为跑通而跑通"）：`_code_digest` 带
+**头 20 行 + 尾 20 行 + 代码骨架（顶层符号名列表）**——定位问题所需信息不牺牲：
+头看 import/声明结构（语法错配平）、尾看收口（截断暴露）、骨架知道生成了什么结构、
+中间省略行数知道总量。只带前 30 行的问题：问题可能在中段（第 800 行的括号错，前 30 行看不到）。
+
+**Zig 压测挖出推理模型根因**：qwen4-35b-a3b 是推理模型——实测 API 返回
+`content 0 字符 / reasoning 26871 字符 / finish=length`：**思考吃光 max_tokens，代码没开始写**。
+这不是模型不会写 Zig（关思考后 5972 字符真代码、reasoning 0）。
+
+### 推理预算（审计要推理，不能关思考——用户纠正后的正确解法）
+
+**修正**：初版用 `enable_thinking: false` 关思考——用户指出"审计恰恰是最吃推理的场景，关思考质量会降"。实测三方案对照（Zig 格）：
+
+| 方案 | content | reasoning | 判定 |
+|------|---------|-----------|------|
+| 开思考 32k | 6219 | 72477 | 思考+代码都出，但思考 72k 字符（慢、贵） |
+| **thinking_budget=4000** | 4043 | **5460** | **保留推理、限制长度——代码+真分析都出** |
+| 关思考（对照） | 4696 | 0 | 代码出但丢了推理 |
+
+**落地**：`thinking_budget` 参数（默认 8000）替代 `--no-thinking`——审计场景保留长链推理（读源码推 bug），
+但限制思考长度让代码有 token 可写。实测 budget=4000 时 reasoning 5460 字符真审计分析
+（"Let me analyze the source code for bugs..."）+ 代码带真发现注释（UTF-8 校验缺失）。
+CLI `--thinking-budget N`（0=不限制）、TUI、audit_runner 全贯通。
+
+**Zig 全链路复测（thinking_budget=4000 走生产管线）**：**8 条真收获分析**
+（错误路径泄漏缓冲、控制字符 0x00/0x1F/0x7F 边界、多字节 UTF-8 处理）——推理保留的成果；
+代码卡在 zig 0.16 API 知识（`std.fmt` 成员名）——模型语言知识问题，非管线问题（收获在分析侧已兑现）。
+
+其他：`max_tokens` 默认 16000；`_CurlLLMAdapter` 补 utf-8 编码（中文 Windows UnicodeDecodeError 隐患）。
+
+### 执行策略（intensity）——审计策略管 prompt，执行策略管跑几轮/顺序/何时停
+
+补齐缺失的那块：审计策略（spec.py）管 prompt 拼装，执行策略（ExecutionSpec）管
+**跑几轮、什么顺序、何时停**——三档强度对应三种执行编排：
+
+| 阶段 | quick | standard | deep |
+|------|-------|----------|------|
+| 冒烟（合并一轮） | ✓ 唯一一轮（fail-fast） | ✓ | ✓ |
+| per-object 隔离执行 | ✗ 省时间 | ✓ | ✓ |
+| 失败反馈轮数 | 1 | 2 | **3（多轮执行验证）** |
+| 合并级 strip 循环 | ✗ | 1 | 2 |
+| 覆盖率补测 | ✗ | ✓ | ✓ 多轮 |
+
+关键设计：**quick 的"深"不花在推理上（thinking_budget 2k + prompt hint"到此为止"），
+deep 的"深"花在执行轮数上——执行才是验证，推理只是假设生成**（模型不能执行，
+我们的管线能——多跑几轮真测试比想一万句有效）。dispatch 自适应：quick 模式下
+复杂度 >15 的上帝函数自动升 deep（token 花在刀刃上）。
+
+CLI `--intensity quick|standard|deep`（默认 standard）+ TUI 贯通。99 项测试全绿。
+
+**quick 真实 LLM 验证**（小项目 2 文件）：13 秒跑完（fail-fast 生效）——stats.py
+产出 5 个真发现（avg 除零），text.py 0/0（quick 的浅层扫描按设计少发现——深度留给 deep）。
+
+### 多轮生成（治"一次写太多"——模型不知道自己可以多轮）
+
+Go 格复测死因复盘：模型推理没错（7 个 bug 全找对），死因是**试图一份文件覆盖全部场景 → 844 行 → token 中途耗尽截断**——prompt 从没告诉它"你可以多轮生成、执行器会配合多轮测试"。thinking_budget 治"想太多"（Zig），治不了"写太多"（Go）——两个失败模式。
+
+**解法**：prompt 明示"第一轮只写 2-3 个最重要的测试——系统会执行后让你补充，不要一次写完"；engine per-object 多轮生成循环（max_batches：quick=1 / standard=2 / deep=3）——第 2 批 prompt 带上一批执行结果 + 补充要求，追加新场景（不重复已写）。每轮生成量小到写得完，执行轮次才有戏。
+
+**Go 复测（多轮生成）**：**20 通过 / 22 失败（真发现）+ 56 条收获分析**（workspaceDir 空串退化相对路径、路径穿越子串误判 `report..pdf` 合法文件名被拒等）——36KB 测试文件真编译真跑（975 行真发现）。之前是 0 产出，现在真发现。
+
+100 项测试全绿（新增多轮生成测试：standard 2 批调用 + 第 2 批 prompt 带补充要求）。
+
+### 复杂度分档（自动更变策略——修“只写了一半”）
+
+自审计暴露：上轮的“dispatch 自适应”只在 quick 模式下升档（quick + dense → deep），
+standard 模式下全项目一个强度——自审计 54 文件全 standard，dense 文件每个 12~15 分钟。
+
+**修正**：任何模式下按复杂度分档（用户强度是下限）：
+```
+dense（复杂度>15）→ deep
+中（8-15）→ standard
+简单（<8）→ quick
+用户显式 deep → 全 deep（尊重用户意图）
+```
+实测本项目 28 个有函数文件：dense 10 个 / 中 4 个 / 简单 14 个——简单文件 quick
+（fail-fast 快），token 花在 dense 上。101 项测试全绿（新增复杂度分档测试：dense+quick → 自动 deep）。
+
+### 自审计真发现修复（版本定稿前的小修）
+
+- **rules.py `_bound_names` 括号 bug**：`from pkg import (a, b, c)` 的括号未剥离，绑定名变成 `{'(a','b','c)'}`——Python 带括号 import 是合法语法，验证器自己的真 bug（自审计产物抓到的）。已修：剥括号 + 尾逗号。
+- **engine.py `_run_analysis` 静默吞异常**：`except Exception: pass` 让分析器失败时审计分析无声消失（自审计产物抓到的健壮性问题）。已修：logger.warning 显式记录，prompt 里可见。
+
+### 产物版本锚定教训（自审计覆盖率复盘）
+
+自审计产物（`*_test.py`）跑出 54 红——复盘发现**大部分是陈旧产物**：
+产物生成时的代码 ≠ 现在代码（这几轮改了 engine/llm/dispatch/rules 多次），旧产物对
+新代码跑自然红。只有 rules.py 的 2 个红是稳定真发现（模块没动过）。**红 ≠ 现在的代码
+有 54 个 bug**——产物没记"对哪版代码生成"，代码一演进就失效。
+
+教训落地：产物头应记生成时的代码指纹（git hash），重跑时比对，过期产物标 stale 而不是算失败。
+已清理：tests/ 里 15+ 个早期会话产物 + 旧 run 产物全删，只留项目自己的 test_*.py（101 项全绿）；
+临时自审计目录（trinity_self/self2）已清。
+
+### 基础设施函数 mock 指引（dense 文件空响应的根因之二）
+
+自审计 dense 文件空响应复盘：源码完整（不是截断），缺的是**“调用其他函数的函数怎么测”的方法指引**——
+prompt 的测试指引只有业务函数姿势（calculate_total/get_user），但 dense 文件里是基础设施函数
+（merge_and_rerun 调 run_tests/Path、validate_test_code 调 ast.parse）——模型烧推理在“发明测试方法”上。
+
+补丁：prompt 检测基础设施模式（run_tests(/Path(/open(/subprocess/ast.parse 等）→ 注入 mock 指引
+（unittest.mock.patch 隔离依赖、断言 mock 调用/文件写入/返回值）。业务函数（avg）不带（噪音）。
+
+### 风险排序覆盖（mega 函数——复杂度天花板的修法）
+
+复杂度数据（修正后）：≤17 快审（format.ts 17 ✅）；mega（27+）**可审但慢**——
+qwen4-max + 全源码 + coverage 档实测：engine.py（run_strategy 61）生成 8380 字节真测试、
+跑出真发现（stdout=None 未归一化）。此前"≥27 挂"是被计费错误 + 非法请求参数污染的假数据。
+根因不是信息不足——是 deep 强度的“穷尽：每个分支每个边界都写测试”对 mega 函数
+（60+ 分支）是毒药：3 批生成盖不完，验证器拒不完整产物，空转。
+
+**落地**：新增 coverage 档（复杂度 >25 自动触发）——prompt 改成风险排序覆盖：
+“覆盖分析器标出的 top-10 高风险路径，其余分支标为未覆盖——不承诺穷尽（函数太大，
+审计的合理形态是风险排序覆盖）”。deep 的“穷尽”也改成“覆盖所有主要分支”。
+分档：mega（>25）→ coverage / dense（>15）→ deep / 中（8-15）→ standard / 简单（<8）→ quick。
+
+102 项测试全绿（新增四档断言 + mega → coverage 分档测试）。
+
+**保真性修正（重要）**：mega 验收的“空响应”复查实为 **API 计费错误（Arrearage 欠费）**——
+账号在那次 run 欠费，10 次调用全被计费拒绝，被误读成“模型能力不足”。**“60 复杂度超出模型
+能力”的结论没有数据支撑**（模型没被调用过）。同时挖出一个真策略 bug：`_truncate_source`
+8000 一刀切——`run_strategy` 源码 12509 字符被切半，模型审的是半截函数。已修：截断上限
+随复杂度放大（mega >25 给全源码）。
+
+**修正后真实的能力地图**：
+- ≤17 可审（format.ts 17 ✅、manager.go 6 ✅——有效数据，产物真编译真跑）
+- 27+ **数据不可靠**（rules/audit_runner 的“空响应”run 与 mega run 同账号——可能同受
+  计费错误污染；只有额度恢复后重测才能定论）
+
+**mega 验收最终结论（qwen4-max + 全源码 + coverage 档，新 key）**：模型**真能生成**
+mega 函数（run_strategy 61）的测试——engine_test.py 8380 字节真测试代码，跑出**真发现**
+（`classify_failures_if_needed` 的 stdout=None 未归一化，下游 classify 炸）。之前“空响应”
+100% 是基础设施 bug：① 账号欠费（Arrearage）② 测试脚本 thinking_budget=8000 >
+max_tokens=4000 的非法请求。**mega 函数可审，慢（6 对象 × 多批 × 执行轮次 > 900s 超时）
+但不是能力墙**。结论修正：复杂度天花板不存在于“17 能过 27 挂”——是“慢”与基础设施错误的混合。
+
+### 自举产物处理（发现 → 修复 → 归档）
+
+全量自审计（31/47 文件）产出 44 个审计产物。逐文件处理：
+
+**挂起定位**：`trinitycode_core_security_test.py`（core/security.py 产物）——
+`test_get_secure_logger_concurrent_single_construction` 死锁（产物质量问题，非代码 bug）——已从合并跑排除。
+
+**真发现修复**（models.py 产物 24 红 → 修真验证缺失）：
+- `CoverageReport`：负数计数、covered_lines > total_lines 被接受 → `__post_init__` 校验
+- `TestResult`：负数计数、passed+failed > test_count、failed>0 但 success=True → 校验
+- `GenerationResult`：负数计数、passed+failed > generated、覆盖率越界 → 校验
+（剩余 21 红多为产物过度期望——期望不存在的 `__str__` 方法，非真 bug）
+
+**产物归档**：有效产物留 tests/（审计档案——117 红=发现文档，205 绿）；不改 pytest 默认配置
+（改了默认套件变红——产物是发现文档不是绿回归测试）。我们自己的 102 项保持全绿（36% 覆盖）。
+
+### 补测语言无关化 + TUI 类审计（语言无关架构的一致性补丁）
+
+**补测语言无关化**（用户指出：架构语言无关，补测却 gate 在 Python——遗留没跟上架构）：
+- `_measure_coverage` 按语言分派：Python pytest-cov / Go coverprofile（实测 100%）/
+  Rust cargo-llvm-cov（实测 83.3%）/ TS c8（实测 55.5%）——不可用返回 None，补测跳过（不假装）
+- 补测 prompt 按语言分派（不再写死 pytest）；gate 去掉 `is_python`；engine 传语言参数
+
+**TUI 类审计实测**（views.py widget 类代码）：
+- class 策略对 TUI 类代码工作——提取 8 类 → 7 对象审 → **18 条真收获分析**
+  （空 view_name 未拒绝、detail 无类型校验、detail dict 引用篡改、游标泄漏等）+ 7 个产物
+  （1.7~2.8KB 每个）——TUI 体裁盲区解除（之前 0/0 是模型空响应，类提取一直有效）
+
+102 项测试全绿（含 Go 补测测量 + TUI 类审计验证）。
+
+**补测语言接入进度**（`_measure_coverage` 按语言分派）：
+- Python pytest-cov ✓（原有）
+- **Go `go test -coverprofile` ✓**（实测 simpleai manager.go 100%）
+- **TS 接 c8 ✓**（实测 ts_cov_test 55.5%，istanbul coverage-final.json 解析——
+  npx.cmd shell 化 + 未覆盖行提取）
+- **Rust 接 cargo-llvm-cov ✓**（cargo install 装好 + vcvars 环境——实测 rust_cov_test
+  83.3%，lcov DA 记录解析，未覆盖行 [3] 真提取）；Zig：生态无标准覆盖率工具 → None
+- Rust：cargo-llvm-cov 已装（cargo install + vcvars 环境，实测 83.3%）——Rust 补测测量可用；Zig：无标准覆盖率工具 → None
+- 不可用语言返回 None——补测跳过（不假装）
+
+### 产物分诊 + 执行器单元测试（80% 路径的第一步）
+
+**产物分诊**（`rules.triage_product_failures`）——产物跑红后按硬标准分类（确定性，不烧 token）：
+- 失败签名（ImportError/SyntaxError/NameError）→ 产物侧
+- AssertionError → 断言访问的名字在源码 AST 存在吗？存在=真发现（行为错）；不存在=产物过度期望（源码没有 `__str__` 等）
+- 实测：过度期望案例（期望 `__str__`）→ 产物 bug ✓；真发现（源码有 foo 行为错）→ 真发现 ✓
+
+**执行器单元测试**（`tests/test_executor_units.py`，15 项——我们自己写，确定性代码不靠 LLM 产物）：
+- local_executors 覆盖率 **6% → 38%**（_infer_project_root/_unique_test_name/_merge_go/_parse_cargo_passed/_msvc_env 等深路径）
+- 全套 117 项全绿
+
+**80% 路径进度**：执行器 +32pp ✓ → 下一站 TUI 全量审计（class 策略已验证 views.py 18 发现）+ 全量 sweep。
+
+### TUI 全量审计（views/app/widgets，class 策略，真实 LLM）
+
+- **views.py**：8 类 → 7 对象审 → **5 红（真发现）+ 3 条收获分析**
+  （空 view_name 未拒绝、detail 无类型校验、detail dict 引用篡改——ItemSelected 构造器真 bug）
+  但产物多为空壳被拒（class 策略对 TUI 类代码产出质量不稳）
+- **app.py**：async 策略 0/0（空响应）；**widgets.py**：classify_node 空响应
+- **TUI 覆盖**：widgets 25%（没涨——产物空/被拒）；总覆盖 47%→48%（+1pp）
+- **诚实结论**：TUI 审计的**价值在发现**（5 红 + 3 收获真 bug），不在覆盖——class 策略对 TUI 类
+  代码产出质量不稳（空壳/空响应），覆盖要靠我们自己写 TUI 单元测试（同执行器那套）
+
+### 两层拆（文件级 + 对象级）——"单元太大就拆"原则的延伸
+
+**chunk_file 修类丢失**：按对象边界（类或函数）切，类整体进块不丢（此前 classes=[] 丢类——类密集文件到 50KB 会丢巨型类）；修 off-by-one（1-based 行号 vs 0-indexed 列表，类定义行归对象自己的块）。顶层类保留（嵌套类如 StepChanged 是边缘——scan_file 抓到嵌套的，chunk 只切顶层）。
+
+**对象级拆（run_strategy 内）**：巨型类（源码 >6000 字符）按方法拆成子对象——同"单元太大就拆"原则（函数侧 mega 走 coverage 档，类侧 mega 走方法拆）。ItemSelected（271 字符）不拆；WorkflowView（9640 字符）→ **实测 69 次 LLM 调用、51 次方法聚焦审**（17 方法 × 多批）。prompt 带"方法聚焦审"注记。
+
+**两层顺序叠加不冲突**：文件级（dispatch，字节触发）先 → 对象级（run_strategy，字符触发）后；阈值独立（文件字节 vs 对象字符）。
+
+117 项测试全绿。
+
+### timeout 按工作量放大（用户抓的根因：每次都设少了）
+
+**根因复盘**：timeout 是**整文件审计预算**（所有对象 × 每对象多批 × 执行轮次），我一直当"单次
+调用"估——差一个数量级。mega/coverage 档对象级拆把调用数 ×17，timeout 没跟着放大：
+WorkflowView（17 方法）下限 1800-3000s，固定 900/1500 都超时。
+
+**落地**：audit_runner 按工作量放大——`timeout = file_timeout × max(1, 对象数//5)`，
+对象数 = 函数数 + 类方法数（工作量 ∝ 审计对象数），上限 3600s。实测：views.py（51 方法）
+→ 3600s（1500s 的 2.4 倍）；manager.go（7 函数）→ 900s（够用，856s 实测过）。
+设计意图（per-file timeout 防一个文件拖垮并发 run）没错，值错了——该跟工作量走。
+
+117 项测试全绿。
+
+### 实测延迟预算表（timeout 数值本身 = 经验数据）
+
+qwen4-max（百炼）审计单文件的实测时长——做同类 LLM 审计工具直接抄，不用再猜：
+
+| 审计对象 | 规模 | 实测时长 | 备注 |
+|----------|------|----------|------|
+| json_utils.zig | 2 函数 | **76s** | 快（小文件） |
+| e2e 小项目 | 2 文件 | **13s** | quick 强度 |
+| LZWEncoder.java | 10 方法 | **353~621s** | class 策略 |
+| format.ts | 5 函数 | **593~856s** | module 策略 |
+| manager.go | 7 函数 | **856s** | module——900s 刚好够 |
+| views.py（8 类小类） | 7 对象 | **837s** | ItemSelected 出真发现 |
+| engine.py | 6 函数（mega） | **572~676s** | coverage 档 |
+| WorkflowView | 17 方法（巨型类） | **>1500s 超时** | 下限 1800-3000s+ |
+| rules.py | 14 函数 | **900s 超时** | 中复杂度也紧 |
+| 全量 sweep | 31 文件 | **~2h** | 3 路并发 |
+
+**经验公式**：`timeout ≈ 基础档 × max(1, (审计对象数 + 2) // 3)`（函数数 + 类方法数），
+上限 3600s。langs.py（15 对象）→ 3600s（之前 900s 超时——//5 阈值太粗，//3 修正）；
+巨型类（>10 方法）按方法数给足——17 方法 ≈ 2700s+，不是 900。
+
+### status 命令——后台 run 的进度查询（UX 缺口）
+
+工具本身不支持查进度（前台 CLI 有实时 echo、TUI 有进度页，但**后台跑 stdout 丢了就瞎**）——
+补 `trinitycode status <project>`：读 checkpoint 出每文件 通过/失败/覆盖 + 汇总 +
+超时清单（resume 会重审的）。实测：31 文件已审 / 98 通过 / 107 发现 / 3 超时。
+
+117 项测试全绿。
+
+### chunk 按函数数触发（中大小密集文件——langs.py 边界）
+
+langs.py（15 函数，20KB）按字节不触发 chunk（<50KB），但 3600s 仍产空壳——**函数密集文件超单轮写测试能力**（每个函数的测试要理解它跟其他函数的关系）。修：chunk 触发加函数数条件——`函数 >10 → 按函数组拆`（CHUNK_FUNC_THRESHOLD=10）。langs.py → chunk ✓（15 函数拆成 3-5 函数/块）。
+
+**最终实测**：langs.py 分块后 28 次调用（3-5 函数/块 × standard 档多批），**产物仍 0 字节**——每块生成被验证器拒/空，合并后无有效代码。**中大小密集函数文件（15 函数）是工具硬边界**：分块让它"进了流程"（28 次调用），但模型对函数间关系推理写不出能通过验证的测试。不是 timeout/拆分能救的——是这类文件超出"LLM 写测试"的能力。
+
+117 项测试全绿。
+
+### 子智能体对照实验——LLM 能审密集文件，是我们工具的 bug 不是能力边界
+
+**实验**：让子智能体（我自己的架构）直接审 langs.py（15 函数密集文件）和 views.py——
+- langs.py → 审出 2 个真 bug：JS/TS `module_prefix_style` 缺失（默认 python → ESM 分支死代码）、rust src 目录 IndexError
+- views.py → 审出 3 个真 bug（None 崩溃、latency 0 误判、NULL success 误判）——验证 3 failed ✓
+
+**我们的工具审同一个 langs.py → 28 次调用 0 字节。**
+
+**结论修正**：LLM **能**审密集文件——是**我们工具的 prompt/链路**把它卡死（层层裁剪/验证/执行），不是模型能力边界。之前"中密集文件是硬边界"的结论错了。
+
+**修了子智能体抓到的真 bug**：langs.py JS/TS `module_prefix_style` 加 `"esm"`（之前默认 "python" → `import_line_for` 走 Python 分支，ESM 死代码）。验证：JS/TS 现在生成 `import { x } from '../src/foo.js'` ✓。
+
+117 项测试全绿。
+
+### langs.py 最终定论：可审——之前是计费污染
+
+glm-5.4（额度恢复）审 langs.py（15 函数 chunk 后，25 次调用）→ **产物 1227 字节、真发现**
+（test_template_for 的 missing/unknown language fallback 两个 bug，跑产物 2 failed ✓）。
+
+**"中密集文件硬边界"结论彻底作废**——所有 langs.py 的"空壳"run 都是 qwen4-max 计费耗尽
+（insufficient_quota），不是模型能力。glm-5.4 额度够就审得出（慢——15 函数 chunk × 多批 × 执行轮次 ~60-90min）。
+
+**真实变量 = 额度 + 时间，不是模型能力**。子智能体对照实验（不烧 API 额度）+ 打印真实推理
+（finish=None → 查原始返回 → insufficient_quota）+ 换模型（glm-5.4）三步逼出真相。
+
+### 已知遗留
+
+- langs.py（15 函数）/ llm.py（95 行执行单元）等**中复杂度 dense 文件**即便 3600s timeout 仍产空壳——模型对"多函数密集文件"写不出测试（跟巨型 widget 类同类：体量超单轮能力）
+- mock 策略中 fake tree-sitter 节点构造错误会以"源码内异常"归为发现（灰区）
+- Java 执行器需要 junit-platform-console-standalone jar（放 ~/.trinitycode/lib/ 或设 TRINITYCODE_JUNIT_JAR；缺 jar 时返回明确下载指引）
+- **class 策略长 prompt**：源码截断（8000 字符）+ 空响应快速失败已落地（Java 格 33 轮空烧的问题已解）；超大类的按方法分批仍是可选优化
+- **性能**：timeout 默认 600s + max_tokens 默认 16000（推理模型思考+代码）；推理模型用 `--thinking-budget N`（保留推理限长度——审计要推理不能关思考）
+- 多轮生成已落地（治"一次写太多"——Go 格从 0 产出到 20/22 真发现）；剩余毛刺：per-object Go 文件的测试函数名跨文件重名
+  （整包 go test 编译时）——审计逐文件计数不受影响，修法候选：执行后清理或测试名带对象前缀
+- 收获时机已修（合并后代码再收获一次）
+
+## v3.1.0 (2026-12-16)
+
+本次升级基于 qingcheng_gui（Rust GUI 框架）项目的五轮实测反馈，将 TrinityCode 从"传统测试生成"重构为"审计驱动测试生成"——LLM 读源码找 bug，写暴露 bug 的测试，不是顺着代码抄断言。
+
+### 初始审计驱动架构
+
+- 审计驱动测试生成：LLM 按业务逻辑写断言而非抄代码行为，测试失败 = 发现 bug
+- 验证器加严：拦截空测试（`assert True`）与弱断言（`assert X is not None`）
+- 双前端：CLI（Agent 用：check / generate / test / report）与 TUI（人类用：7 页翻页引导）
+- 共享层 audit_runner：提取扫描 + 审计 + 汇总逻辑，CLI 与 TUI 共用后端
+- 多语言支持：tree-sitter AST 提取（Python/JS/TS/Rust/Go/Java）+ 多语言验证器与执行器
+- 测试持久化：生成测试写入项目 `tests/` 目录，成为测试套件的一部分
+
+### 反馈修复（qingcheng_gui 实测）
+
+- CLI 入口不可用：修复 `cli.py` 对 `CacheManager` 的导入断裂，`trinitycode check` 恢复可用
+- infrastructure 导入崩溃：`__init__.py` 对已迁移的 executor 模块加 try/except，`import trinitycode` 不再失败
+- build_summary 字段不匹配：返回字典同时包含 `passed`/`failed` 与 `bugs_found`
+- 空壳测试：验证器增加"测试函数数量 > 0"检查，拦掉只有 import 的空壳文件
+- 无中间持久化：增加 checkpoint 即时落盘与 resume 断点续跑，崩溃不丢结果
+- stdout 缓冲：`cli.py` 启动时 `sys.stdout.reconfigure(line_buffering=True)`，后台运行日志可见
+- LLM 串行太慢：增加 `asyncio.Semaphore` 并发控制，多文件并行审计
+- 测试文件名不唯一：测试文件按源文件相对路径生成（如 `framework_layout_test.py`），并发不再互相覆盖
+- max_tokens 硬编码 4000：改为从 settings 读取 `llm_max_tokens`，推理模型 content 不再为空
+- 执行器名称不匹配：改用 `cargo_test_executor` / `go_test_executor`，Rust/Go 项目审计不再崩
+- 逐函数调 LLM 无风险过滤：按 FunctionAnalyzer 的 `risk_level` 只审计高风险函数，跳过低价值 getter/setter
+- 进度不可观测：`on_progress` 回调实际输出当前审计文件与进度
+
+### 边界情况修复
+
+- resume=True 时 checkpoint 结果被覆盖丢失：`results = []` 移到 resume 块之前，不覆盖旧结果
+- class/circular 策略不检查 llm_adapter：加 `if not self.llm_adapter` 检查，避免 AttributeError
+- 磁盘满 write_text 未捕获：6 个执行器改用 `_safe_write_test_file`，OSError 返回错误而非崩溃
+- LLM content=None 崩溃：`.get("content") or ""` 替代 `.get("content", "")`
+- run_audit 不调用 detect_circular_imports：扫描后调 `detect_circular_imports`，标记 `is_circular=True`
+- 嵌套函数不可见：递归遍历 `ast.walk`，用 `parent_map` 收集嵌套函数和类方法
+- LLM 幻觉函数名：validator 加 `source_importable_names` 检查，测试导入名字必须在源文件中存在
+- 测试文件被当源码审计：扫描排除 `test_` 前缀和 `tests/` 目录
+- 大类截断：Python 用 `ast.get_source_segment` 提取完整类源码，不靠行数截断
+- 语法错误文件静默跳过：FileInfo 加 `parse_error` 字段
+- Cargo/Go passed 计数逻辑错误：`_parse_cargo_passed` 解析 "test result: ok. X passed" 行中的数字
+- _CurlLLMAdapter 无指数退避：5s→15s→45s 指数退避，payload 文件用临时文件名避免并发冲突
+- pytest/pytest-cov/pytest-asyncio 未安装：执行前检查，返回明确错误
+- 测试收集阶段 ERROR 被吞：提取 stderr 中的 ImportError/ModuleNotFoundError 到 error 字段
+- 二进制文件伪装 .py 后缀：scan_file 检测 `\x00` null bytes，跳过
+- Vendored/生成代码被审计：排除 vendor/vendored/third_party/migrations/generated/build/dist 目录
+- conftest.py/setup.py 被审计：排除 conftest.py/setup.py/setup.cfg/tox.ini
+- 超长函数无大小限制：源码超 8000 字符截断，标注"已截断"
+- 函数使用全局状态：trim_context 检测模块级变量，存入 global_state 字段
+- PYTHONPATH 推断错误：无 src/ 布局时从 pyproject.toml/setup.py 推断
+- checkpoint 非原子写入：先写 `.json.tmp` 再 `os.replace` 原子替换
+- coverage_driven_repair 路径不一致：改用 `_unique_test_name` 写到 `tests/` 目录
+- 供应商硬编码移除：删除 GLM5Adapter/DeepSeekAdapter/OllamaAdapter/DashScopeAdapter，只留 BaseAdapter + LLMResponse
+- presets 去供应商字段：5 个预设全删 `llm_provider`/`llm_model`
+- settings 去供应商验证：删 provider 验证器，api_key 改为通用 `llm_api_key`
+- wizard/simple_wizard 去供应商选择：改为直接问 api_url + api_key + model
+- Rust crate 名提取：从 Cargo.toml 提取 crate 名，prompt 告诉 LLM 正确的导入格式
+- cargo 执行器检查 Cargo.toml：不存在返回明确错误
+- cargo 编译错误解析：提取 `error[E0308]:` 格式编译错误
+- 测试文件落到目标项目：新增 `_infer_project_root()` 统一推断函数，不依赖 src/ 布局
+- JS/TS 检查 package.json：不是 JS/TS 项目返回明确错误
+- Go 检查 go.mod：不是 Go 项目返回明确错误
+- Java 检查 pom.xml：不是 Java 项目返回明确错误
+
+> AI生成
