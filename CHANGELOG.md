@@ -38,6 +38,10 @@
 - **卡点：GitHub 账号账单**——"recent account payments have failed or your spending limit needs to be increased"，job 没启动（10s 失败，非技术问题）。仓库公开与否与此无关（spending limit 是账号级）；已验证推送内容零密钥（API key/Bearer/api_key 赋值扫描全空，.env 未入库）
 - 备选：Gitee CI（国内托管，天翼端点网络必然通）
 
+### curl 跨平台 bug（2026-12-20 CI 首跑暴露）
+
+私有仓库被账号账单卡住后转公开（公开仓库 Actions 分钟数免费无上限——实测验证），首跑 CI 暴露真 bug：`_CurlLLMAdapter` 硬编码 `curl.exe`（Windows 专用），ubuntu runner 上每个文件秒挂 `[Errno 2] No such file or directory: 'curl.exe'`——本机 Windows 永远暴露不了。修复：`_curl_binary()` 按 `sys.platform` 选 curl.exe/curl + 单元测试（Linux 分支由 CI 实测覆盖）。同时确认：天翼端点从 GitHub 海外 runner 可达（冒烟通过）。**CI 自审计已正式开跑（in_progress，全量数小时）**——token 归因将进 CI 日志。
+
 ### 映射表架构（audit_flow）
 
 将审计流程重构为"映射表 + 唯一编排器"：六个审计策略（unit/module/class/mock/async/circular）共用一份编排代码，场景差异全部收进 `audit_flow/spec.py` 的数据，新增策略只需加一行数据。
