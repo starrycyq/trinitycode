@@ -82,7 +82,25 @@ def test_llm_response_has_reasoning_field():
 
 
 # ===========================================================================
-# build_summary token 聚合
+# curl cross-platform (2026-12-20 CI measured lesson)
+# ===========================================================================
+
+def test_curl_binary_platform():
+    """curl 二进制名跨平台——Windows 用 curl.exe，Linux/macOS 用 curl。
+
+    2026-12-20 CI 实测：硬编码 curl.exe 在 ubuntu runner 上每个文件
+    秒挂 [Errno 2]。Linux 分支由 CI 实测覆盖，本机验证 Windows 分支。
+    """
+    import sys
+
+    from trinitycode.tui.app import _CurlLLMAdapter
+
+    expected = "curl.exe" if sys.platform == "win32" else "curl"
+    assert _CurlLLMAdapter._curl_binary() == expected
+
+
+# ===========================================================================
+# build_summary token aggregation
 # ===========================================================================
 
 def test_build_summary_token_aggregation():

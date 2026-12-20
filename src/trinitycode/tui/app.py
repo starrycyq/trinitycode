@@ -560,6 +560,16 @@ class _CurlLLMAdapter:
             "calls": 0,
         }
 
+    @staticmethod
+    def _curl_binary() -> str:
+        """curl 二进制名——Windows 是 curl.exe，Linux/macOS 是 curl。
+
+        2026-12-20 CI 实测教训：硬编码 curl.exe 在 ubuntu runner 上
+        每个文件秒挂 [Errno 2]，本机 Windows 永远暴露不了这个 bug。
+        """
+        import sys
+        return "curl.exe" if sys.platform == "win32" else "curl"
+
     def generate_with_metadata(self, prompt: str, system_prompt: str | None = None, **kwargs) -> Any:
         import json
         import subprocess
@@ -587,9 +597,13 @@ class _CurlLLMAdapter:
             f.write(payload)
 
         # 指数退避：5s → 15s → 45s，429 时解析 Retry-After 头
+        # curl 二进制名跨平台——Windows 是 curl.exe，Linux/macOS 是 curl
+        # （2026-12-20 CI 实测：硬编码 curl.exe 在 ubuntu runner 上每个文件
+        # 秒挂 [Errno 2]，本机 Windows 永远暴露不了这个 bug）
+        curl_bin = _CurlLLMAdapter._curl_binary()
         for attempt in range(3):
             result = subprocess.run(
-                ["curl.exe", "-s", "-X", "POST",
+                [curl_bin, "-s", "-X", "POST",
                  "-H", "Authorization: Bearer " + self.key,
                  "-H", "Content-Type: application/json",
                  "-d", "@" + str(payload_file),

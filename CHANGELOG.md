@@ -26,6 +26,18 @@
 - 8 项单元测试（`tests/test_token_counting.py`）：usage 解析（完整/缺失/畸形/details 非 dict）、累计与重置、LLMResponse 字段、build_summary 聚合
 - 实测确认：Xing4.1-Preview 端点 usage 含 reasoning_tokens（冒烟 45/53）——该维度在此端点可用
 
+### 内存约束（2026-12-20 实测）
+
+本机 7.8GB 内存（用户日常还跑其他项目），全量审计并发 3 + 反复起 curl/pytest 子进程会 OOM——进程无声消失、无报错、checkpoint 没落盘（曾误判为 exec 会话杀进程，实为内存压力：Windows Memory Compression 906MB 佐证，可用内存最低 0.6GB）。**全量审计走 CI（runner 隔离、内存宽裕）；本地只做单文件快速迭代，且避开其他项目占用高峰**。
+
+### CI 自审计工作流（2026-12-20）
+
+- 仓库已建：`github.com/starrycyq/trinitycode`（私有，`git init` 首个提交 107 文件，提交署名 starrycyq@users.noreply.github.com）
+- `.github/workflows/self-audit.yml`：手动触发（`workflow_dispatch`——全审计以小时计+烧额度，不随 push 跑）；ubuntu runner；先跑端点连通冒烟（天翼端点海外可达性未知，几秒验证再烧额度）再跑全量；报告 + checkpoint 存 artifacts；**token 归因进 CI 日志**
+- Secrets 已设：`TELECOM_API_KEY` / `TELECOM_API_URL` / `TELECOM_MODEL`（天翼 Xing4.1-Preview）
+- **卡点：GitHub 账号账单**——"recent account payments have failed or your spending limit needs to be increased"，job 没启动（10s 失败，非技术问题）。仓库公开与否与此无关（spending limit 是账号级）；已验证推送内容零密钥（API key/Bearer/api_key 赋值扫描全空，.env 未入库）
+- 备选：Gitee CI（国内托管，天翼端点网络必然通）
+
 ### 映射表架构（audit_flow）
 
 将审计流程重构为"映射表 + 唯一编排器"：六个审计策略（unit/module/class/mock/async/circular）共用一份编排代码，场景差异全部收进 `audit_flow/spec.py` 的数据，新增策略只需加一行数据。
