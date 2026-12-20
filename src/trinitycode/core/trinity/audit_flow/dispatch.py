@@ -164,6 +164,7 @@ async def audit_one(
     max_tokens: int = 4000,
     cycle_members: list[str] | None = None,
     intensity: str = DEFAULT_INTENSITY,
+    done_objects: set[str] | None = None,
 ) -> TestReport:
     """审计单个文件（分块文件会递归处理每块）。"""
     strategy = choose_strategy(info)
@@ -183,9 +184,9 @@ async def audit_one(
             )
         if len(chunks) == 1:
             # 只有一块时不必标成 chunk，直接按内容走正常策略
-            return await audit_one(chunks[0], llm_adapter, max_tokens, cycle_members)
+            return await audit_one(chunks[0], llm_adapter, max_tokens, cycle_members, intensity, done_objects)
         reports = [
-            await audit_one(chunk, llm_adapter, max_tokens, cycle_members)
+            await audit_one(chunk, llm_adapter, max_tokens, cycle_members, intensity, done_objects)
             for chunk in chunks
             if chunk.size >= CHUNK_SIZE or chunk.functions
         ]
@@ -222,4 +223,5 @@ async def audit_one(
     return await run_strategy(
         filtered, llm_adapter, spec, max_tokens=max_tokens,
         cycle_members=cycle_members, execution=execution,
+        done_objects=done_objects,
     )

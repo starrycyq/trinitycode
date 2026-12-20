@@ -121,6 +121,21 @@ def _persist_test_file(test_code: str, project_path: Path, file_name: str) -> No
         logger.warning("测试文件写入失败 %s: %s", file_name, e)
 
 
+def _recover_done_objects(test_file: str) -> list[str]:
+    """从增量落盘的测试文件恢复已完成对象名——超时/崩溃后 resume 跳过。
+
+    增量落盘格式：每个对象审完后追加 `# === obj_name ===` 标记 + 测试代码。
+    超时/进程崩溃时，已落盘的对象仍可从文件中恢复。
+    """
+    import re
+    try:
+        with open(test_file, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception:
+        return []
+    return re.findall(r"^# === (.+?) ===$", content, re.MULTILINE)
+
+
 async def run_audit(
     project_path: Path,
     api_key: str = "",
@@ -227,6 +242,8 @@ async def run_audit(
     results: list[dict[str, Any]] = []
 
     # 从 checkpoint 恢复（用 rel_path 匹配，避免同名文件误判）
+    # 对象级续跑：有 error 的文件不跳过整个文件——加载已审对象集合，resume 时跳过已完成对象
+    resume_done_objects: dict[str, set[str]] = {}  # rel_path → 已审完对象名集合
     if resume:
         checkpoint_path = project_path / ".trinitycode" / "audit_checkpoint.json"
         if checkpoint_path.exists():
@@ -236,10 +253,18 @@ async def run_audit(
                 done_paths = {
                     r.get("rel_path", r.get("file", ""))
                     for r in results
-                    if not r.get("error")  # 只跳过成功的——error 的重审（超时/失败要补）
+                    if not r.get("error")  # 无 error 的文件已完整审计
                 }
+                # 有 error 的文件——加载 done_objects，对象级续跑（不重审已完成对象）
+                for r in results:
+                    if r.get("error"):
+                        rp = r.get("rel_path", r.get("file", ""))
+                        done_objs = r.get("done_objects", [])
+                        if done_objs:
+                            resume_done_objects[rp] = set(done_objs)
                 code_files = [f for f in code_files if _rel_path(f, project_path) not in done_paths]
-                logger.info("从 checkpoint 恢复: 已完成 %d 文件，剩余 %d", len(results), len(code_files))
+                logger.info("从 checkpoint 恢复: 已完成 %d 文件，对象级续跑 %d 文件",
+                            len(done_paths), len(resume_done_objects))
             except Exception:
                 results = []
 
@@ -258,6 +283,9 @@ async def run_audit(
         except ValueError:
             rel_path = file_name
         logger.info("[%d/%d] 审计 %s (strategy=%s)", index + 1, total, rel_path, strategy)
+
+        # 测试文件路径——超时/异常时从增量落盘恢复已完成对象
+        test_abs = str(Path(info.path).parent / f"{Path(info.path).stem}_test.py")
 
         try:
             # token 归因快照（按文件前后差）——adapter 无 get_usage 时跳过归因
@@ -286,7 +314,8 @@ async def run_audit(
                             rel_path, obj_count, effective_timeout)
             report = await asyncio.wait_for(
                 audit_one(info, llm_adapter, max_tokens=max_tokens,
-                         cycle_members=None, intensity=intensity),
+                         cycle_members=None, intensity=intensity,
+                         done_objects=resume_done_objects.get(rel_path)),
                 timeout=effective_timeout,
             )
             if hasattr(report, "tests_passed"):
@@ -299,6 +328,7 @@ async def run_audit(
                     "coverage": report.coverage,
                     "error": report.error,
                     "bug_analysis": list(getattr(report, "bug_analysis", []) or []),
+                    "done_objects": list(getattr(report, "done_objects", []) or []),
                 }
             else:
                 result = {
@@ -308,8 +338,11 @@ async def run_audit(
                     "failed": report.get("tests_failed", 0) if isinstance(report, dict) else 0,
                     "coverage": report.get("coverage", 0) if isinstance(report, dict) else 0,
                     "error": report.get("error", "") if isinstance(report, dict) else str(report),
+                    "done_objects": report.get("done_objects", []) if isinstance(report, dict) else [],
                 }
         except asyncio.TimeoutError:
+            # 超时——从增量落盘的测试文件恢复已完成对象（resume 时跳过）
+            recovered = _recover_done_objects(test_abs)
             result = {
                 "file": file_name,
                 "rel_path": rel_path,
@@ -317,9 +350,12 @@ async def run_audit(
                 "failed": 0,
                 "coverage": 0,
                 "error": f"审计超时（{effective_timeout}s），跳过",
+                "done_objects": recovered,
             }
-            logger.warning("%s 审计超时（%ds），跳过", rel_path, effective_timeout)
+            logger.warning("%s 审计超时（%ds），跳过（已落盘 %d 对象）",
+                          rel_path, effective_timeout, len(recovered))
         except Exception as e:
+            recovered = _recover_done_objects(test_abs)
             result = {
                 "file": file_name,
                 "rel_path": rel_path,
@@ -327,6 +363,7 @@ async def run_audit(
                 "failed": 0,
                 "coverage": 0,
                 "error": str(e)[:100],
+                "done_objects": recovered,
             }
             logger.error("%s 审计异常: %s", rel_path, e)
 

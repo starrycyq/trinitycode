@@ -119,12 +119,14 @@ async def run_strategy(
     max_tokens: int = 4000,
     cycle_members: list[str] | None = None,
     execution: ExecutionSpec | None = None,
+    done_objects: set[str] | None = None,
 ) -> TestReport:
     """按映射表执行一个策略的完整审计流程（语言由 info.language 决定）。
 
     策略由调用方（dispatch / flows）决定：dispatch 已经做过分类与风险预过滤，
     预过滤会减少函数数量，所以这里不能再拿 classify() 复核（那会把 module 降级成 unit）。
     execution：执行编排（intensity）——quick fail-fast、deep 多轮执行验证。
+    done_objects：已审完的对象名集合——resume 时跳过（增量落盘 + 对象级续跑）。
     """
     file_path = info.path
     language = getattr(info, "language", "python")
@@ -203,8 +205,19 @@ async def run_strategy(
     all_test_code: list[str] = []
     all_obj_names: list[str] = []
     all_analysis: list[str] = []  # 验证失败时收获的 bug 分析（成果不蒸发）
+    done: set[str] = set(done_objects or set())  # 已审完的对象（增量落盘 + resume 跳过）
+    # 测试文件路径——增量落盘用（超时也有部分成果，不全丢）
+    test_abs = layout.get("test_abs") or str(
+        Path(file_path).parent / f"{Path(file_path).stem}{layout.get('suffix', '_test.py')}"
+    )
 
     for idx, obj in enumerate(objects):
+        # ---- resume 跳过：已完成对象不重审 ----
+        obj_name = obj.get("name", "") if spec.obj_kind == "function" else obj.get("name", "")
+        if obj_name in done:
+            logger.info("%s: 跳过已完成对象 %s（resume）", file_path.split("\\")[-1].split("/")[-1], obj_name)
+            continue
+
         # ---- 信息单元：对象归一化 + 验证参数 ----
         if spec.obj_kind == "function":
             func = obj
@@ -398,8 +411,31 @@ async def run_strategy(
         all_test_code.append(test_code)
         all_obj_names.append(obj_norm["name"])
 
+        # ---- 增量落盘：每个对象审完立即写文件——超时也有部分成果，不全丢 ----
+        done.add(obj_norm["name"])
+        try:
+            Path(test_abs).parent.mkdir(parents=True, exist_ok=True)
+            with open(test_abs, "a", encoding="utf-8") as f:
+                f.write(f"\n# === {obj_norm['name']} ===\n")
+                f.write(test_code)
+                f.write("\n")
+            logger.info("%s: 增量落盘 %s（%d 字符）",
+                        file_path.split("\\")[-1].split("/")[-1], obj_norm["name"], len(test_code))
+        except Exception as e:
+            logger.warning("增量落盘失败 %s: %s", obj_norm["name"], e)
+
         # ---- 合并写入 + 以合并后的真实文件重跑统计 ----
     if all_test_code:
+        # resume 时文件已有增量落盘的内容（已完成对象的测试）——合并时保留
+        existing_code = ""
+        if done_objects:  # 有已完成对象 = resume 场景
+            try:
+                with open(test_abs, "r", encoding="utf-8") as f:
+                    existing_code = f.read()
+            except Exception:
+                pass
+        if existing_code:
+            all_test_code = [existing_code] + all_test_code
         merged_code, merged_exec = await asyncio.to_thread(
             merge_and_rerun,
             layout, all_test_code, file_path,
@@ -453,6 +489,7 @@ async def run_strategy(
         coverage=module_coverage if module_coverage > 0 else (total_coverage / objs_tested if objs_tested else 0),
         error=all_errors[0] if all_errors else "",
         bug_analysis=all_analysis,
+        done_objects=list(done),
     )
 
 

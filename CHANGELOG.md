@@ -38,6 +38,17 @@
 - **卡点：GitHub 账号账单**——"recent account payments have failed or your spending limit needs to be increased"，job 没启动（10s 失败，非技术问题）。仓库公开与否与此无关（spending limit 是账号级）；已验证推送内容零密钥（API key/Bearer/api_key 赋值扫描全空，.env 未入库）
 - 备选：Gitee CI（国内托管，天翼端点网络必然通）
 
+### 增量落盘 + 对象级续跑（2026-12-20，根因修复）
+
+用户反馈："跑了 10 多次结果都丢了""明明有些审过了却从头来"。根因：engine.py 的 `merge_and_rerun`（写测试文件）只在**整个文件所有对象审完后**才调——超时/崩溃时，已审对象的成果只在内存 `obj_codes` 里，**不落盘**。checkpoint 同理——文件级粒度，超时文件重审从头来。
+
+修复：
+- **增量落盘**：engine.py 每个对象审完（编译检查通过后）立即追加写测试文件（`# === obj_name ===` 标记 + 测试代码）——超时/崩溃也有部分成果，不全丢
+- **对象级 checkpoint**：checkpoint 记录 `done_objects`（已审完对象名集合）；超时/异常时从增量落盘的测试文件恢复已完成对象（`_recover_done_objects` 解析标记）
+- **resume 跳过已完成对象**：audit_one 传 `done_objects` → engine 跳过（不再从头审已审过的对象）
+- **合并保留已有内容**：resume 时 merge 阶段读取已有文件内容前置——已完成对象的测试不覆盖丢失
+- `TestReport` 加 `done_objects` 字段；7 项单元测试（恢复解析/空文件/不存在/部分/畸形/字段默认）
+
 ### curl 跨平台 bug（2026-12-20 CI 首跑暴露）
 
 私有仓库被账号账单卡住后转公开（公开仓库 Actions 分钟数免费无上限——实测验证），首跑 CI 暴露真 bug：`_CurlLLMAdapter` 硬编码 `curl.exe`（Windows 专用），ubuntu runner 上每个文件秒挂 `[Errno 2] No such file or directory: 'curl.exe'`——本机 Windows 永远暴露不了。修复：`_curl_binary()` 按 `sys.platform` 选 curl.exe/curl + 单元测试（Linux 分支由 CI 实测覆盖）。同时确认：天翼端点从 GitHub 海外 runner 可达（冒烟通过）。**CI 自审计已正式开跑（in_progress，全量数小时）**——token 归因将进 CI 日志。

@@ -1339,5 +1339,6 @@ class TestReport:
     skip_reason: str = ""
     error: str = ""
     bug_analysis: list[str] = field(default_factory=list)  # 验证失败时收获的 bug 分析（成果不蒸发）
+    done_objects: list[str] = field(default_factory=list)  # 已审完的对象名（增量落盘 + resume 跳过）
 
 
