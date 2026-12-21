@@ -166,11 +166,14 @@ async def audit_one(
     intensity: str = DEFAULT_INTENSITY,
     done_objects: set[str] | None = None,
     skip_prefilter: bool = False,
+    chain_context: dict[str, dict[str, str]] | None = None,
 ) -> TestReport:
     """审计单个文件（分块文件会递归处理每块）。
 
     skip_prefilter：用户点名指定范围时置 True——点名的对象不走 LOW 风险预过滤
     （用户明确要审的，风险分析器无权代替用户决定跳过）。
+    chain_context：--chain 链路审查——{入口对象名: {下游函数名: 源码}}，
+    注入入口对象提示词（组合行为的链路级可见性）。
     """
     strategy = choose_strategy(info)
 
@@ -189,9 +192,9 @@ async def audit_one(
             )
         if len(chunks) == 1:
             # 只有一块时不必标成 chunk，直接按内容走正常策略
-            return await audit_one(chunks[0], llm_adapter, max_tokens, cycle_members, intensity, done_objects, skip_prefilter)
+            return await audit_one(chunks[0], llm_adapter, max_tokens, cycle_members, intensity, done_objects, skip_prefilter, chain_context)
         reports = [
-            await audit_one(chunk, llm_adapter, max_tokens, cycle_members, intensity, done_objects, skip_prefilter)
+            await audit_one(chunk, llm_adapter, max_tokens, cycle_members, intensity, done_objects, skip_prefilter, chain_context)
             for chunk in chunks
             if chunk.size >= CHUNK_SIZE or chunk.functions
         ]
@@ -230,5 +233,5 @@ async def audit_one(
     return await run_strategy(
         filtered, llm_adapter, spec, max_tokens=max_tokens,
         cycle_members=cycle_members, execution=execution,
-        done_objects=done_objects,
+        done_objects=done_objects, chain_context=chain_context,
     )

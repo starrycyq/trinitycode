@@ -195,6 +195,7 @@ async def run_strategy(
     cycle_members: list[str] | None = None,
     execution: ExecutionSpec | None = None,
     done_objects: set[str] | None = None,
+    chain_context: dict[str, dict[str, str]] | None = None,
 ) -> TestReport:
     """按映射表执行一个策略的完整审计流程（语言由 info.language 决定）。
 
@@ -202,6 +203,8 @@ async def run_strategy(
     预过滤会减少函数数量，所以这里不能再拿 classify() 复核（那会把 module 降级成 unit）。
     execution：执行编排（intensity）——quick fail-fast、deep 多轮执行验证。
     done_objects：已审完的对象名集合——resume 时跳过（增量落盘 + 对象级续跑）。
+    chain_context：--chain 链路审查——{入口对象名: {下游函数名: 源码}}，
+    注入入口对象的提示词（链路级：组合行为不可分解）。
     """
     file_path = info.path
     language = getattr(info, "language", "python")
@@ -405,6 +408,19 @@ async def run_strategy(
         if execution is not None and execution.prompt_hint:
             # 强度的方向性终止条件——给推理一个"到此为止"（quick 不深入穷举）
             prompt = execution.prompt_hint + prompt
+
+        # ---- 链路审查注入（--chain）：入口对象的提示词追加直接下游源码 ----
+        # 链路级价值：组合行为不可分解——F 调 G 的交互 bug 单函数粒度看不见
+        chain_block = chain_context.get(obj_norm["name"]) if chain_context else None
+        if chain_block:
+            parts = [f"## 链路审查：{obj_norm['name']} 的直接下游（它调用的项目内函数）"]
+            for cname, csrc in chain_block.items():
+                parts.append(f"### 下游函数 {cname}\n```python\n{csrc[:3000]}\n```")
+            parts.append(
+                "请为上面的链路写交互测试：覆盖入口函数与各下游的"
+                "参数契约、返回值假设、异常传播——组合行为是单函数测试看不见的。"
+            )
+            prompt += "\n\n" + "\n".join(parts)
 
         # ---- 多轮生成 + 执行（模型不知道自己可以多轮——每轮小量生成，执行验证辅助穷尽）----
         # Go 格实测死因：模型试图一份文件覆盖全部场景 → 844 行 → token 中途耗尽截断。

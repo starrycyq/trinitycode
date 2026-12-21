@@ -694,6 +694,7 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--function", "function_", type=str, default=None, help="指定函数/类名（配合 --file——单函数快审）")
 @click.option("--module", type=click.Path(path_type=Path), default=None, help="指定模块目录（模块批量审）")
 @click.option("--diff", "diff_", is_flag=True, help="只审未审 diff 文件（基线对比，不依赖 git；审计消化前持续存在）")
+@click.option("--chain", "chain_", is_flag=True, help="链路审查：--function 指定的入口函数 + 其直接下游（注入下游源码到审计上下文）")
 @click.option("--dry", "dry_", is_flag=True, help="只解析范围显示将审什么，零 LLM 调用（不烧 token）")
 @click.option("--limit", type=int, default=0, help="最多推进 N 个单元（0=不限——推进到清空待审）")
 @click.option("--api-key", "-k", type=str, help="API Key")
@@ -703,9 +704,9 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--thinking-budget", type=int, default=8000, help="推理预算（0=不限制/关思考）")
 @click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度")
 def audit(project_path: Path, file_: Path | None, function_: str | None, module: Path | None,
-          diff_: bool, dry_: bool, limit: int, api_key: str, api_url: str, model: str,
+          diff_: bool, chain_: bool, dry_: bool, limit: int, api_key: str, api_url: str, model: str,
           max_tokens: int, thinking_budget: int, intensity: str) -> None:
-    """范围化审计：diff 快审 / 单函数 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
+    """范围化审计：diff 快审 / 单函数 / 链路审查 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
 
     所有形态共用一条管道：范围 → 单元选择（账本对比）→ 执行 → 留存（账本+产物）。
 
@@ -717,6 +718,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
       trinitycode audit --diff --dry             # 看看 --diff 会审什么，零 token
       trinitycode audit --file src/x.py          # 指定文件
       trinitycode audit --file src/x.py --function run_strategy   # 单函数快审
+      trinitycode audit --file src/x.py --function run_strategy --chain   # 链路审查（入口+直接下游）
       trinitycode audit --module src/core        # 模块批量
       trinitycode audit --limit 5                # 只推进 5 个单元（预算节奏控制）
     """
@@ -750,6 +752,31 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
             else:
                 click.echo("基线 diff：没有未审的变化/新增文件——没有要审的")
             return
+
+    # --chain：链路审查——解析入口函数的直接下游（零 LLM），注入审计上下文
+    chain_context: dict[str, dict[str, str]] | None = None
+    if chain_:
+        if not function_ or not file_:
+            click.echo("--chain 需要 --file 和 --function（链路以入口函数为根）", err=True)
+            sys.exit(1)
+        from trinitycode.core.trinity.call_chain import resolve_call_chain
+        from trinitycode.core.trinity.test_dispatcher import scan_file
+        entry_rel = "/".join(file_.relative_to(project_path).parts)
+        info = scan_file(str(file_))
+        language = getattr(info, "language", "") or "python"
+        chain = resolve_call_chain(project_path, entry_rel, function_, language=language)
+        if chain.get("error"):
+            click.echo(chain["error"], err=True)
+            sys.exit(1)
+        click.echo(f"链路审查: {function_} → 直接下游 {len(chain['callees'])} 个"
+                   + (f"（未解析 {len(chain['unresolved'])} 个——stdlib/三方库）" if chain["unresolved"] else ""))
+        for c in chain["callees"]:
+            click.echo(f"  ↳ {c['name']}（{c['file']}）")
+        if not chain["callees"]:
+            click.echo("  （入口函数无项目内下游调用——单函数审查即足）")
+        chain_context = {
+            function_: {c["name"]: c["source"] for c in chain["callees"]}
+        }
     scope = list(iter_scope(project_path, file_, module, function_, diff_set))
     total_units = sum(len(pending) for _, pending, _, _ in scope)
     if not scope:
@@ -812,6 +839,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
                 intensity=intensity,
                 skip_prefilter=skip_pref,  # 点名单对象才绕风险预过滤
                 done_objects=set(done),  # 账本 done 的对象——产物收敛保留其段
+                chain_context=chain_context,  # --chain：入口函数注入直接下游源码
             ))
         except Exception as e:  # noqa: BLE001
             click.echo(f"  ✗ {rel_path} 执行异常: {e}", err=True)
@@ -1094,7 +1122,7 @@ def commands() -> None:
     """列出所有可用命令（agent 发现用）。"""
     click.echo("TrinityCode v3.2 可用命令：")
     click.echo("")
-    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / 文件 / 模块 / 增量推进")
+    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进")
     click.echo("  check <project>          审计代码：找 bug + 写测试 + 修 bug")
     click.echo("  verify <project>         修复验证闭环：重跑审计产物，红/绿分账确认修复")
     click.echo("  structure <project>     静态结构报告：上帝文件/复杂度热点（零 LLM）")
@@ -1120,7 +1148,7 @@ def commands() -> None:
 def help(command_name: str) -> None:
     """查看某命令的用法。"""
     help_texts = {
-        "audit": "范围化审计：trinitycode audit <project> [--diff] [--dry] [--file F] [--function N] [--module M] [--limit N]\n  --diff 只审未审变化 / 单函数快审 / 指定文件 / 模块批量 / 无参=账本驱动增量推进",
+        "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N]\n  --diff 只审未审变化 / --chain 链路审查（入口函数+直接下游）/ 单函数快审 / 指定文件 / 模块批量 / 无参=账本驱动增量推进",
         "check": "审计代码：trinitycode check <project_path> [--depth quick|full] [--timeout SECONDS] [--max-tokens N] [--api-key KEY] [--json]\n  找 bug + 写暴露 bug 的测试 + 修 bug",
         "verify": "修复验证闭环：trinitycode verify <project> [--file F]\n  重跑审计产物测试，红/绿分账：红转绿=修复确认，绿转红=回归",
         "structure": "结构报告：trinitycode structure <project_path>\n  上帝文件/复杂度热点（纯 AST，零 LLM）",

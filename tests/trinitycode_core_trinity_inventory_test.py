@@ -499,145 +499,317 @@ def test_baseline_units_file_no_units_key_returns_empty():
     inv = {"files": [{"rel_path": "a.py", "file_hash": "h1"}]}
     assert baseline_units(inv) == []
 
-# === load_inventory ===
+# === refresh ===
 import json
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from trinitycode.core.trinity.inventory import load_inventory
+from trinitycode.core.trinity.inventory import refresh
 
 
 @pytest.fixture
-def mock_inventory_path():
-    """Patch inventory_path to return a controlled path."""
-    with patch("trinitycode.core.trinity.inventory.inventory_path") as mock:
-        yield mock
+def tmp_project(tmp_path: Path) -> Path:
+    """创建一个临时项目目录，包含一个 Python 文件。"""
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "src" / "main.py").write_text("def main():\n    pass\n", encoding="utf-8")
+    return tmp_path
 
 
-class TestLoadInventory:
-    """Tests for load_inventory function."""
+def test_refresh_removed_files_stay_in_diff(tmp_project: Path):
+    # Bug: 删除的文件被从 pending_diff 中移除，但文档说 diff_files 是"尚未被审计的变化"，
+    # 删除也是变化，应该保留在 diff_files 中直到被审计。
+    old_inv = {
+        "version": 1,
+        "files": [
+            {"rel_path": "src/main.py", "language": "python", "file_hash": "h_old",
+             "lines": 2, "units": [], "oversize": False},
+        ],
+        "diff_files": ["src/main.py"],
+        "stats": {"total_files": 1, "total_units": 0, "total_lines": 2,
+                  "languages": {"python": 1}, "god_files": [], "hot_functions": []},
+    }
+    # 删除 main.py，添加 util.py
+    (tmp_project / "src" / "main.py").unlink()
+    (tmp_project / "src" / "util.py").write_text("def helper():\n    pass\n", encoding="utf-8")
 
-    def test_load_inventory_file_not_exists(self, mock_inventory_path, tmp_path):
-        """Bug: file not found should return None, not raise."""
-        mock_inventory_path.return_value = tmp_path / "nonexistent.json"
-        result = load_inventory("/fake/project")
-        assert result is None
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_util"), \
+         patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(tmp_project)
+        saved_inv = mock_save.call_args[0][1]
+        # 业务逻辑：删除的文件应保留在 diff_files 中（尚未被审计）
+        assert "src/main.py" in saved_inv["diff_files"]
+        assert result["removed"] == 1
 
-    def test_load_inventory_valid_dict(self, mock_inventory_path, tmp_path):
-        """Valid JSON dict should be returned as-is."""
-        expected = {"files": {"src/main.py": {"hash": "abc123"}}}
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text(json.dumps(expected), encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result == expected
 
-    def test_load_inventory_json_list_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: JSON list violates dict contract — should return None."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
+def test_refresh_changed_oversize_updates_lines(tmp_project: Path):
+    # Bug: 文件变化后 scan_file 返回 None（oversize），代码只更新 file_hash/units/oversize，
+    # 不更新 lines——导致 lines 字段过期。build_inventory 对 oversize 文件会读行数。
+    old_inv = {
+        "version": 1,
+        "files": [
+            {"rel_path": "src/main.py", "language": "python", "file_hash": "h_old",
+             "lines": 2, "units": [], "oversize": False},
+        ],
+        "diff_files": [],
+        "stats": {"total_files": 1, "total_units": 0, "total_lines": 2,
+                  "languages": {"python": 1}, "god_files": [], "hot_functions": []},
+    }
+    # 修改文件内容（行数增加），但 scan_file 返回 None（模拟 oversize）
+    (tmp_project / "src" / "main.py").write_text(
+        "def main():\n    pass\n\ndef extra():\n    pass\n\ndef more():\n    pass\n",
+        encoding="utf-8",
+    )
 
-    def test_load_inventory_json_string_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: JSON string violates dict contract — should return None."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text(json.dumps("hello"), encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_new"), \
+         patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(tmp_project)
+        saved_inv = mock_save.call_args[0][1]
+        # 业务逻辑：oversize 文件的 lines 应反映当前文件行数（6 行），而非旧的 2 行
+        file_entry = next(f for f in saved_inv["files"] if f["rel_path"] == "src/main.py")
+        assert file_entry["lines"] == 6
+        assert file_entry["oversize"] is True
 
-    def test_load_inventory_json_number_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: JSON number violates dict contract — should return None."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text(json.dumps(42), encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
 
-    def test_load_inventory_json_null_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: JSON null violates dict contract — should return None."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text(json.dumps(None), encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
-
-    def test_load_inventory_json_bool_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: JSON bool violates dict contract — should return None."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text(json.dumps(True), encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
-
-    def test_load_inventory_invalid_json_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: malformed JSON should return None, not raise."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text("{invalid json}", encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
-
-    def test_load_inventory_empty_file_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: empty file should return None (JSONDecodeError caught)."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text("", encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
-
-    def test_load_inventory_os_error_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: OSError during read should return None, not raise."""
-        mock_inventory_path.return_value = tmp_path / "inv.json"
-        with patch("pathlib.Path.read_text", side_effect=OSError("disk error")):
-            result = load_inventory("/fake/project")
-        assert result is None
-
-    def test_load_inventory_unicode_decode_error_returns_none(self, mock_inventory_path, tmp_path):
-        """Bug: UnicodeDecodeError should return None, not raise."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_bytes(b"\xff\xfe\x00\x00")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result is None
-
-    def test_load_inventory_empty_dict(self, mock_inventory_path, tmp_path):
-        """Empty dict is valid — should return {} not None."""
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text("{}", encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result == {}
-
-    def test_load_inventory_nested_dict(self, mock_inventory_path, tmp_path):
-        """Nested dict structure should be preserved."""
-        expected = {
-            "files": {
-                "src/main.py": {"hash": "abc123", "lang": "python"},
-                "src/utils.py": {"hash": "def456", "lang": "python"},
-            },
-            "meta": {"generated": "2024-01-01"},
+def test_refresh_first_time_returns_correct_structure(tmp_project: Path):
+    # 边界：首次 refresh（无基线）应建立基线，diff_files 为空，first_time=True
+    with patch("trinitycode.core.trinity.inventory.build_inventory") as mock_build, \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        mock_build.return_value = {
+            "version": 1,
+            "files": [
+                {"rel_path": "src/main.py", "language": "python", "file_hash": "h1",
+                 "lines": 2, "units": [], "oversize": False},
+            ],
+            "stats": {"total_files": 1, "total_units": 0, "total_lines": 2,
+                      "languages": {"python": 1}, "god_files": [], "hot_functions": []},
         }
-        inv_file = tmp_path / "inv.json"
-        inv_file.write_text(json.dumps(expected), encoding="utf-8")
-        mock_inventory_path.return_value = inv_file
-        result = load_inventory("/fake/project")
-        assert result == expected
+        result = refresh(tmp_project)
+        assert result["first_time"] is True
+        assert result["added"] == 1
+        assert result["changed"] == 0
+        assert result["removed"] == 0
+        assert result["diff_files"] == set()
+        assert result["inventory"]["diff_files"] == []
+        mock_save.assert_called_once()
 
-    def test_load_inventory_passes_project_path_to_inventory_path(self, mock_inventory_path, tmp_path):
-        """Verify project_path is forwarded correctly to inventory_path and return value is correct."""
-        mock_inventory_path.return_value = tmp_path / "inv.json"
-        result = load_inventory("/my/project")
-        mock_inventory_path.assert_called_once_with("/my/project")
-        assert result is None  # file doesn't exist, so None
 
-    def test_load_inventory_accepts_path_object(self, mock_inventory_path, tmp_path):
-        """Boundary: project_path as Path object should work."""
-        mock_inventory_path.return_value = tmp_path / "inv.json"
-        result = load_inventory(Path("/my/project"))
-        mock_inventory_path.assert_called_once_with(Path("/my/project"))
-        assert result is None  # file doesn't exist
+def test_refresh_preexisting_diff_files_preserved(tmp_project: Path):
+    # 边界：已有未审 diff_files，refresh 不应吃掉它们（文档核心承诺）
+    old_inv = {
+        "version": 1,
+        "files": [
+            {"rel_path": "src/main.py", "language": "python", "file_hash": "h_old",
+             "lines": 2, "units": [], "oversize": False},
+        ],
+        "diff_files": ["src/main.py", "src/other.py"],
+        "stats": {"total_files": 1, "total_units": 0, "total_lines": 2,
+                  "languages": {"python": 1}, "god_files": [], "hot_functions": []},
+    }
+
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_old"), \
+         patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(tmp_project)
+        saved_inv = mock_save.call_args[0][1]
+        # 业务逻辑：未审 diff 应保留——refresh 不吃 diff
+        assert "src/main.py" in saved_inv["diff_files"]
+        assert "src/other.py" in saved_inv["diff_files"]
+        assert result["changed"] == 0
+
+
+def test_refresh_new_file_added_to_diff(tmp_project: Path):
+    # 正常：新增文件应加入 diff_files 并计入 added
+    old_inv = {
+        "version": 1,
+        "files": [
+            {"rel_path": "src/main.py", "language": "python", "file_hash": "h_main",
+             "lines": 2, "units": [], "oversize": False},
+        ],
+        "diff_files": [],
+        "stats": {"total_files": 1, "total_units": 0, "total_lines": 2,
+                  "languages": {"python": 1}, "god_files": [], "hot_functions": []},
+    }
+    (tmp_project / "src" / "util.py").write_text("def helper():\n    pass\n", encoding="utf-8")
+
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_util"), \
+         patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(tmp_project)
+        saved_inv = mock_save.call_args[0][1]
+        assert result["added"] == 1
+        assert "src/util.py" in saved_inv["diff_files"]
+        assert saved_inv["stats"]["total_files"] == 2
+
+
+def test_refresh_changed_file_added_to_diff(tmp_project: Path):
+    # 正常：文件 hash 变化应计入 changed 并加入 diff_files
+    old_inv = {
+        "version": 1,
+        "files": [
+            {"rel_path": "src/main.py", "language": "python", "file_hash": "h_old",
+             "lines": 2, "units": [], "oversize": False},
+        ],
+        "diff_files": [],
+        "stats": {"total_files": 1, "total_units": 0, "total_lines": 2,
+                  "languages": {"python": 1}, "god_files": [], "hot_functions": []},
+    }
+    (tmp_project / "src" / "main.py").write_text("def main():\n    return 42\n", encoding="utf-8")
+
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_new"), \
+         patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(tmp_project)
+        saved_inv = mock_save.call_args[0][1]
+        assert result["changed"] == 1
+        assert "src/main.py" in saved_inv["diff_files"]
+        assert saved_inv["files"][0]["file_hash"] == "h_new"
+
+
+def test_refresh_stats_recomputed_after_changes(tmp_project: Path):
+    # 边界：stats 应在 refresh 后正确重算（total_files/units/lines/languages）
+    old_inv = {
+        "version": 1,
+        "files": [
+            {"rel_path": "src/main.py", "language": "python", "file_hash": "h_old",
+             "lines": 2, "units": [{"name": "main", "complexity": 1}], "oversize": False},
+        ],
+        "diff_files": [],
+        "stats": {"total_files": 1, "total_units": 1, "total_lines": 2,
+                  "languages": {"python": 1}, "god_files": [], "hot_functions": []},
+    }
+    (tmp_project / "src" / "util.py").write_text("def helper():\n    pass\n", encoding="utf-8")
+
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_util"), \
+         patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(tmp_project)
+        saved_inv = mock_save.call_args[0][1]
+        assert saved_inv["stats"]["total_files"] == 2
+        assert saved_inv["stats"]["total_units"] == 1
+        assert saved_inv["stats"]["total_lines"] == 4
+        assert saved_inv["stats"]["languages"] == {"python": 2}
+
+import pytest
+from pathlib import Path
+from unittest.mock import patch
+from trinitycode.core.trinity.inventory import refresh
+
+
+def test_refresh_changed_file_becoming_oversize_updates_lines():
+    # Bug: 当文件变化后 scan_file 返回 None（超大文件），changed 分支只更新
+    # file_hash/units/oversize，却漏更新 lines——保留旧基线的行数。
+    # 业务逻辑：lines 必须反映当前磁盘内容，与文件是否可扫描无关。
+    project = Path("/tmp/proj_oversize")
+    project.mkdir(parents=True, exist_ok=True)
+    a_py = project / "a.py"
+    a_py.write_text("\n".join(f"line{i}" for i in range(20)) + "\n", encoding="utf-8")
+
+    old_inv = {
+        "version": 1,
+        "files": [{
+            "rel_path": "a.py", "language": "python", "file_hash": "oldhash",
+            "lines": 5, "units": [{"name": "f", "complexity": 1}], "oversize": False,
+        }],
+        "stats": {"total_files": 1, "total_units": 1, "total_lines": 5,
+                  "languages": {"python": 1}},
+        "diff_files": [],
+    }
+
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="newhash"), \
+         patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(project)
+
+    # 业务期望：行数应反映 20 行的当前内容，而非旧基线的 5
+    assert result["inventory"]["files"][0]["lines"] == 20
+    assert result["inventory"]["files"][0]["oversize"] is True
+    assert result["inventory"]["files"][0]["units"] == []
+    assert result["changed"] == 1
+    mock_save.assert_called_once()
+
+
+def test_refresh_first_time_empty_project():
+    # 边界：首日建立基线时项目无任何代码文件——added=0、diff_files 空、
+    # first_time=True，且 inventory 内 diff_files 落盘为 []。
+    project = Path("/tmp/proj_empty")
+    project.mkdir(parents=True, exist_ok=True)
+
+    empty_inv = {
+        "version": 1, "files": [],
+        "stats": {"total_files": 0, "total_units": 0, "total_lines": 0,
+                  "languages": {}, "god_files": [], "hot_functions": []},
+    }
+
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=None), \
+         patch("trinitycode.core.trinity.inventory.build_inventory", return_value=empty_inv), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(project)
+
+    assert result["first_time"] is True
+    assert result["added"] == 0
+    assert result["changed"] == 0
+    assert result["removed"] == 0
+    assert result["diff_files"] == set()
+    assert result["inventory"]["diff_files"] == []
+    mock_save.assert_called_once()
+
+
+def test_refresh_preserves_pending_diff_across_refresh():
+    # 设计承诺：diff_files = "尚未被审计的变化"，refresh 不得吃掉已存在的
+    # 未审 diff。a.py 已在 diff_files 中且本次 hash 未变——refresh 后必须
+    # 仍在 diff_files 中，否则 status→audit --diff 链路断裂。
+    project = Path("/tmp/proj_diff")
+    project.mkdir(parents=True, exist_ok=True)
+    a_py = project / "a.py"
+    a_py.write_text("x = 1\n", encoding="utf-8")
+
+    old_inv = {
+        "version": 1,
+        "files": [{
+            "rel_path": "a.py", "language": "python", "file_hash": "samehash",
+            "lines": 1, "units": [], "oversize": False,
+        }],
+        "stats": {"total_files": 1, "total_units": 0, "total_lines": 1,
+                  "languages": {"python": 1}},
+        "diff_files": ["a.py"],  # 未审计的待消化变化
+    }
+
+    with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
+         patch("trinitycode.core.trinity.inventory.file_hash", return_value="samehash"), \
+         patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
+         patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
+         patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
+        result = refresh(project)
+
+    # hash 未变 → 不算 changed/added/removed，但 a.py 仍须留在未审集合
+    assert "a.py" in result["diff_files"]
+    assert result["changed"] == 0
+    assert result["added"] == 0
+    assert result["removed"] == 0
+    assert result["inventory"]["diff_files"] == ["a.py"]
+    mock_save.assert_called_once()
