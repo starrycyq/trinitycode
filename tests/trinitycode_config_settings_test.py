@@ -161,7 +161,9 @@ def test_init_config_bug_hardcoded_reset_on_out_of_range():
 def test_init_config_bug_no_url_validation():
     # Bug: api_url 接受任意字符串，无 URL 格式验证。
     # 业务逻辑：应验证 URL 格式（以 http:// 或 https:// 开头），拒绝无效格式。
+    reset_settings()  # 单例跨测试残留——先重置
     settings = get_settings()
+    settings.llm_api_url = ""  # 确保干净起点
 
     inputs = iter(["not-a-valid-url", "gpt-4", "sk-key", "80"])
 

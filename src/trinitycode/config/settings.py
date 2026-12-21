@@ -300,9 +300,13 @@ def init_config() -> None:
         api_url = ""
 
     if api_url:
-        import os
-        os.environ["TRINITYCODE_API_URL"] = api_url
-        settings.llm_api_url = api_url  # 持久化到配置文件——环境变量只活本次会话
+        # URL 格式校验——拒绝非 http(s) 前缀（防止误填路径/文件名当接口地址）
+        if not (api_url.startswith("http://") or api_url.startswith("https://")):
+            print(f"接口地址格式无效（应以 http:// 或 https:// 开头）: {api_url}——未设置")
+        else:
+            import os
+            os.environ["TRINITYCODE_API_URL"] = api_url
+            settings.llm_api_url = api_url  # 持久化到配置文件——环境变量只活本次会话
 
     try:
         model = input("模型名: ").strip()
@@ -334,11 +338,9 @@ def init_config() -> None:
             if 0.0 <= coverage_val <= 100.0:
                 settings.target_coverage = coverage_val
             else:
-                print(f"覆盖率超出范围 [0, 100]，重置为默认值 80.0")
-                settings.target_coverage = 80.0
+                print(f"覆盖率超出范围 [0, 100]——保持当前值 {settings.target_coverage} 不变")
         except ValueError:
-            print("无效的覆盖率值，重置为默认值 80.0")
-            settings.target_coverage = 80.0
+            print(f"无效的覆盖率值——保持当前值 {settings.target_coverage} 不变")
 
     settings.save_to_file()
 
