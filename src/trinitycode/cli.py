@@ -945,13 +945,21 @@ def status(project_path: Path) -> None:
                 elif st == "stale":
                     stale_units += 1
         s = summarize(project_path)
-        findings = sum(
-            r.get("failed", 0) for r in latest.values()
-            if r.get("object") == "*"
-        )
-        passed_total = sum(
-            r.get("passed", 0) for r in latest.values()
-            if r.get("object") == "*"
+        # 红/绿计数取每文件最新一条（审计 token 行 或 verify 行——后者刷新前者：
+        # verify 确认修复后，status 不能继续念旧的"发现 bug 63"）
+        latest_acct: dict[str, dict] = {}
+        for r in ledger:
+            rel = r.get("file") or ""
+            if not rel or r.get("object") not in ("*", "verify"):
+                continue
+            prev = latest_acct.get(rel)
+            if prev is None or str(r.get("ts", "")) >= str(prev.get("ts", "")):
+                latest_acct[rel] = r
+        findings = sum(r.get("failed", 0) for r in latest_acct.values())
+        passed_total = sum(r.get("passed", 0) for r in latest_acct.values())
+        verified_green = sum(
+            1 for r in latest_acct.values()
+            if r.get("object") == "verify" and r.get("failed", 0) == 0
         )
         click.echo("项目审计进度（账本驱动——audit 命令的单元级状态）")
         click.echo(f"  单元总数: {total_units}")
@@ -960,7 +968,8 @@ def status(project_path: Path) -> None:
         if findings:
             click.echo(f"  发现 bug: {findings}（红测试在 tests/——修完转绿即回归套件）")
         if passed_total:
-            click.echo(f"  回归资产: {passed_total} 项通过测试")
+            note = f"（其中 {verified_green} 个文件的产物经 verify 确认全绿）" if verified_green else ""
+            click.echo(f"  回归资产: {passed_total} 项通过测试{note}")
         if stale_units:
             click.echo(f"  源码变更: {stale_units}（stale——audit 会自动重审）")
         if s["units_error"]:

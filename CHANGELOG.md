@@ -4,6 +4,37 @@
 
 ## v3.3.0（未发布）
 
+### 63 项审计发现逐项甄别修复（2026-12-21，verify 闭环第二轮实修）
+
+inventory.py 的 63 项红测试**逐项人工审查**后修复——其中三轮审计追加的产物测试存在**同名函数互相遮蔽**（Python 后定义静默覆盖前定义）且**轮间断言互相矛盾**，不可能靠单一实现全部转绿；逐项裁决出统一规格，产物文件重整为 58 项全绿：
+
+**file_hash**（接受 4 项 + 驳回 1 项）：
+- [接受] str 路径（模块约定 str | Path）；[接受] OSError 不再吞——文件不存在/目录/无权限显式传播（产品原则：异常显式报错）；[接受] None → TypeError
+- [驳回] "[:12] 截断是 bug、必须完整 32 位 digest"：48bit 前缀在项目规模下碰撞 ~10⁻¹¹ 可忽略；换格式会让**存量基线 hash 全部失配 → --diff 误报全项目变更 → 引导烧 token 重审**。格式稳定性优先（与 ledger.object_hash 的 [:12] 一致）
+- 平台差异如实记录：Windows 打开目录抛 PermissionError 而非 IsADirectoryError
+
+**load_inventory**（接受 2 项，三轮无矛盾）：
+- [接受] 非 dict JSON（list/数字/字符串/bool/null）违反 `dict | None` 契约 → 视为损坏返回 None
+- [接受] UnicodeDecodeError 非 OSError 子类，原实现直接崩 → 捕获返回 None
+
+**clear_diff**（接受 4 项）：
+- [接受] rels=None → no-op（原 set(None) 抛 TypeError）；[接受] 字符串视为单一路径（原被拆成字符集）；[接受] diff_files 字段为字符串/非法类型时规范化不崩溃——抽 `_diff_set()` 助手，refresh 读取同样适用
+
+**baseline_units**（接受全部方向，裁决三轮矛盾）：
+- [接受] 结构畸形（非 dict 的 inv/条目、非 list 的 files/units）→ 跳过；[接受] complexity None/False → 0；[接受] 输出恒定 5 键 schema
+- 裁决矛盾①（缺键行为）：一轮要 None 默认、一轮要跳过条目、一轮要 "" 默认——**定 "" / 0 默认保留条目**：查询底座不因一个无关紧要字段丢掉整个文件
+- 裁决矛盾②（complexity 字符串）：一轮要 `"5"`→5 数值转换、一轮要 `"high"` 原样——**定原样保留**：不发明转换规则，复杂度数值语义只约束 None/False → 0
+
+**新契约进常规回归网**：8 项单测补进 tests/test_inventory.py（产物测试只在 verify 时跑，常规套件 `python_files=test_*.py` 不收集 `*_test.py`）
+
+**status 视图被 verify 刷新**：红/绿计数改取每文件最新一条（审计 token 行或 verify 行）——verify 确认修复后 status 不再念旧的"发现 bug 63"；回归资产行标注"其中 N 个文件经 verify 确认全绿"
+
+**实测**：产物 58 项全绿 ✓；全套 206 项全绿（198+8）✓；`trinitycode verify` → **修复确认（63 红全部转绿）**、退出码 0 ✓；status 显示 0 红 / 回归资产 65（verify 确认 2 文件）✓
+
+**已知问题（引擎级，待修）**：多轮审计对同一对象追加产物测试会产生同名函数——后定义静默遮蔽前定义（本次 63 项中大量"测试没跑到"即此因）。产物重整时已消除；引擎侧的追加去重机制待后续处理。
+
+## v3.3.0 前期（已提交部分）
+
 ### 修复验证闭环 verify（2026-12-21，编排层第二根线）
 
 审计发现 bug → 修复 → **verify 确认**——此前链条断在最后一环：修完了没人回头跑产物测试（常规套件 `python_files=test_*.py` 不收集 `*_test.py` 产物——settings.py 修完 bug 后 4 个红测试一直红着没人看见，verify 首跑当场抓到）。
@@ -35,8 +66,6 @@
 
 - **settings.py init_config 两个真 bug**（verify 首跑抓到的未修完部分）：① 用户输入的接口地址只写环境变量就被丢弃——Settings 新增 `llm_api_url` 字段（非敏感，持久化到 config.json），摘要行显示真实地址；② 覆盖率提示遇 EOF（管道输入）直接抛异常、配置不保存——优雅降级保持默认值继续保存
 - **inventory.py refresh 单元提取漂移**（verify 入口 refresh 崩溃当场暴露）：`refresh` 的变化文件重扫分支把 `classes[].methods` 当 dict 列表取复杂度——实际是方法名字符串列表（`build_inventory` 早修过同样的 bug，`refresh` 里复制的那份没修，两处漂移）。抽共享 `_units_from_info()` 消灭三处重复，附回归测试
-
-## v3.3.0 前期（已提交部分）
 
 ### 项目基线（inventory）——工具记忆的"现状表"（2026-12-21）
 

@@ -7,10 +7,13 @@
 
 from pathlib import Path
 
+import pytest
+
 from trinitycode.core.trinity.inventory import (
     baseline_units,
     build_inventory,
     clear_diff,
+    file_hash,
     inventory_path,
     load_inventory,
     refresh,
@@ -231,3 +234,75 @@ def test_refresh_changed_file_with_class(tmp_path: Path):
     cls_unit = next(u for u in c["units"] if u["kind"] == "class")
     assert cls_unit["name"] == "Foo"
     assert cls_unit["methods"] == 1
+
+
+# ===========================================================================
+# 审计裁决后的新契约（63 项发现修复的回归网——产物测试之外进常规套件）
+# ===========================================================================
+
+def test_file_hash_accepts_str_path_and_truncates(tmp_path: Path):
+    """str 路径与 Path 等价；保留 [:12] 截断（驳回"完整 digest"——格式稳定性）。"""
+    import hashlib
+    p = tmp_path / "a.py"
+    p.write_bytes(b"hello")
+    assert file_hash(p) == file_hash(str(p)) == hashlib.md5(b"hello").hexdigest()[:12]
+
+
+def test_file_hash_missing_file_raises(tmp_path: Path):
+    """文件不静默——异常显式传播（修复前吞 OSError 返回空串）。"""
+    with pytest.raises(FileNotFoundError):
+        file_hash(tmp_path / "nope.py")
+
+
+def test_file_hash_none_raises_type_error():
+    with pytest.raises(TypeError):
+        file_hash(None)
+
+
+def test_load_inventory_non_dict_json_returns_none(tmp_path: Path):
+    """非 dict JSON（list）违反 dict | None 契约——视为损坏返回 None。"""
+    inv_dir = tmp_path / ".trinitycode"
+    inv_dir.mkdir()
+    (inv_dir / "inventory.json").write_text("[1, 2, 3]", encoding="utf-8")
+    assert load_inventory(tmp_path) is None
+
+
+def test_load_inventory_invalid_utf8_returns_none(tmp_path: Path):
+    """UnicodeDecodeError 非 OSError 子类——修复前会崩。"""
+    inv_dir = tmp_path / ".trinitycode"
+    inv_dir.mkdir()
+    (inv_dir / "inventory.json").write_bytes(b"\xff\xfe\x00not-utf8")
+    assert load_inventory(tmp_path) is None
+
+
+def test_clear_diff_normalizes_string_rels(tmp_path: Path):
+    """字符串 rels 视为单一路径（不拆字符）；真实落盘链路。"""
+    from trinitycode.core.trinity.inventory import save_inventory, clear_diff
+    save_inventory(tmp_path, {"files": [], "diff_files": ["a.py", "b.py"]})
+    clear_diff(tmp_path, "a.py")
+    assert load_inventory(tmp_path)["diff_files"] == ["b.py"]
+    clear_diff(tmp_path, None)  # None = no-op
+    assert load_inventory(tmp_path)["diff_files"] == ["b.py"]
+
+
+def test_clear_diff_invalid_diff_files_field_no_crash(tmp_path: Path):
+    """diff_files 字段被手改成字符串/非法类型——规范化不崩溃。"""
+    from trinitycode.core.trinity.inventory import save_inventory, clear_diff
+    save_inventory(tmp_path, {"files": [], "diff_files": "a.py"})
+    clear_diff(tmp_path, {"a.py"})
+    assert load_inventory(tmp_path)["diff_files"] == []
+    save_inventory(tmp_path, {"files": [], "diff_files": 123})
+    clear_diff(tmp_path, {"a.py"})  # 不炸、不写盘
+    assert load_inventory(tmp_path)["diff_files"] == 123
+
+
+def test_baseline_units_malformed_inputs_tolerated():
+    """结构畸形跳过、缺键保留给默认值——查询底座不因一个字段崩掉。"""
+    assert baseline_units(None) == []
+    assert baseline_units({"files": "not_a_list"}) == []
+    assert baseline_units({"files": [None, "x", {"rel_path": "a.py", "file_hash": "h",
+                                                 "units": [None, "s", {"name": "f"}]}]}) == [
+        {"rel_path": "a.py", "name": "f", "kind": "", "complexity": 0, "file_hash": "h"},
+    ]
+    assert baseline_units({"files": [{"rel_path": "a.py", "file_hash": "h",
+                                      "units": [{"name": "g", "kind": "function", "complexity": None}]}]})[0]["complexity"] == 0

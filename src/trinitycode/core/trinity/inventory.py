@@ -42,12 +42,16 @@ def inventory_path(project_path: str | Path) -> Path:
     return Path(project_path) / INVENTORY_FILE
 
 
-def file_hash(path: Path) -> str:
-    """整文件 hash——基线 diff 的最小比较单位。"""
-    try:
-        return hashlib.md5(path.read_bytes()).hexdigest()[:12]
-    except OSError:
-        return ""
+def file_hash(path: Path | str) -> str:
+    """整文件 hash——基线 diff 的最小比较单位。
+
+    审计裁决（2026-12-21，三轮发现逐项甄别）：
+    - str 路径接受（与模块其他函数的 str | Path 约定一致）
+    - OSError 不吞：文件不存在/目录/无权限直接传播（异常显式报错，不静默）
+    - 保留 [:12] 截断：48bit 前缀在项目规模下碰撞可忽略；换完整 digest 会让
+      存量基线 hash 全部失配 → --diff 误报全项目变更。格式稳定性优先。
+    """
+    return hashlib.md5(Path(path).read_bytes()).hexdigest()[:12]
 
 
 def _lang_of(p: Path) -> str:
@@ -159,9 +163,11 @@ def load_inventory(project_path: str | Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
+    # 非 dict JSON（list/数字/字符串/bool/null）违反 dict | None 契约——视为损坏
+    return data if isinstance(data, dict) else None
 
 
 def save_inventory(project_path: str | Path, inv: dict[str, Any]) -> Path:
@@ -214,7 +220,7 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
         new_hashes["/".join(rel_parts)] = file_hash(p)
 
     added = removed = changed = 0
-    pending_diff = set(old.get("diff_files") or [])  # 未审 diff——持久，审计消化前不消失
+    pending_diff = _diff_set(old.get("diff_files"))  # 未审 diff——持久，审计消化前不消失
     files = list(old.get("files", []))
     for rel, fh in new_hashes.items():
         prev = old_by_rel.get(rel)
@@ -280,7 +286,19 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
             "inventory": old, "first_time": False, "diff_files": pending_diff}
 
 
-def clear_diff(project_path: str | Path, rels: set[str]) -> None:
+def _diff_set(raw: Any) -> set[str]:
+    """diff_files 字段 → 集合（工具自写字段也可能是手改过/损坏的）。
+
+    字符串视为单一路径（不拆成字符集）；非法类型（int/None…）视为空。
+    """
+    if isinstance(raw, str):
+        return {raw}
+    if isinstance(raw, (list, set, tuple)):
+        return {str(x) for x in raw}
+    return set()
+
+
+def clear_diff(project_path: str | Path, rels: set[str] | list[str] | str | None) -> None:
     """审计消化 diff——成功审过的文件从未审集合移除（原子写）。
 
     只有审计真的完成才调用（完成即提交原则）；执行异常/报告带 error 的文件
@@ -289,7 +307,11 @@ def clear_diff(project_path: str | Path, rels: set[str]) -> None:
     inv = load_inventory(project_path)
     if inv is None:
         return
-    pending = set(inv.get("diff_files") or [])
+    if rels is None:
+        rels = ()  # None = 没有要消化的——no-op
+    if isinstance(rels, str):
+        rels = {rels}  # 字符串视为单一路径，不拆字符
+    pending = _diff_set(inv.get("diff_files"))
     remaining = pending - set(rels)
     if remaining == pending:
         return  # 没有要消化——不写盘
@@ -297,17 +319,38 @@ def clear_diff(project_path: str | Path, rels: set[str]) -> None:
     save_inventory(project_path, inv)
 
 
-def baseline_units(inv: dict[str, Any]) -> list[dict[str, Any]]:
+def baseline_units(inv: dict[str, Any] | None) -> list[dict[str, Any]]:
     """基线 → 全部单元清单（审查需求的查询底座）。
 
     每单元：rel_path + name + kind + complexity + file_hash——
     diff/单函数/模块/全项目等一切范围查询都在这份清单上做过滤。
+
+    审计裁决（2026-12-21，多轮发现矛盾处统一）：
+    - 结构畸形（非 dict 的 inv/文件/单元条目、非 list 的 files/units）→ 跳过
+    - 标量缺键/None → 保留条目，给默认值（"" / 0）——查询底座不给默认值
+      就会因一个无关紧要的字段丢掉整个文件
+    - complexity 语义必须是数值：None/False → 0；其余原样保留（不发明转换规则）
     """
     out: list[dict[str, Any]] = []
-    for f in inv.get("files", []):
-        for u in f.get("units", []):
+    if not isinstance(inv, dict):
+        return out
+    files = inv.get("files")
+    if not isinstance(files, list):
+        return out
+    for f in files:
+        if not isinstance(f, dict):
+            continue
+        units = f.get("units")
+        if not isinstance(units, list):
+            continue
+        for u in units:
+            if not isinstance(u, dict):
+                continue
             out.append({
-                "rel_path": f["rel_path"], "name": u["name"], "kind": u["kind"],
-                "complexity": u.get("complexity", 0), "file_hash": f["file_hash"],
+                "rel_path": f.get("rel_path") or "",
+                "name": u.get("name") or "",
+                "kind": u.get("kind") or "",
+                "complexity": u.get("complexity") or 0,
+                "file_hash": f.get("file_hash") or "",
             })
     return out
