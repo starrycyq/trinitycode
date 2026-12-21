@@ -468,15 +468,18 @@ def test_infer_module_path_init_py_src_layout():
         result = infer_module_path("src/pkg/__init__.py")
         assert result[0] == "pkg"
 
-def test_infer_module_path_init_py_flat_layout():
+def test_infer_module_path_init_py_flat_layout(tmp_path):
     # Bug: __init__.py in flat layout → "pkg.__init__" instead of "pkg"
     # Business logic: __init__.py should map to its containing package
-    def exists_side_effect(self):
-        return self.name == "pyproject.toml" and self.parent.name == "proj"
-    with patch("pathlib.Path.exists", side_effect=exists_side_effect):
-        result = infer_module_path("proj/pkg/__init__.py")
-        assert result[0] == "pkg"
-        assert result[1] == str(Path("proj"))
+    # （真实 tmp 项目——patch side_effect 收不到 self 的 mock 语义不可靠）
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").touch()
+    (tmp_path / "pyproject.toml").touch()
+
+    module_path, project_root = infer_module_path(str(pkg_dir / "__init__.py"))
+    assert module_path == "pkg"
+    assert project_root == str(tmp_path)
 
 def test_infer_module_path_non_py_extension_src():
     # Bug: [:-3] blindly strips 3 chars assuming .py; .pyi file → "pkg.mod." instead of "pkg.mod"
@@ -500,7 +503,7 @@ def outer():
         def method(self):
             pass
 """
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     # 业务期望：Inner 类应被提取到
     assert len(result) == 1
@@ -514,7 +517,7 @@ if True:
         def do_something(self):
             pass
 """
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     # 业务期望：ConditionalClass 应被提取到
     assert len(result) == 1
@@ -529,7 +532,7 @@ try:
 except Exception:
     pass
 """
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     # 业务期望：SafeClass 应被提取到
     assert len(result) == 1
@@ -540,7 +543,7 @@ except Exception:
 # 业务逻辑：info.classes 为 None 时应返回空列表。
 def test_extract_classes_non_python_classes_none():
     code = "class Foo {}"
-    info = FileInfo(language="java", classes=None)
+    info = FileInfo(path="x.py", language="java", classes=None)
     result = extract_classes(code, info)
     assert result == []
 
@@ -549,7 +552,7 @@ def test_extract_classes_non_python_classes_none():
 # 业务逻辑：应跳过 None 条目。
 def test_extract_classes_non_python_class_entry_none():
     code = "class Foo {}"
-    info = FileInfo(language="java", classes=[None, {"name": "Bar", "methods": []}])
+    info = FileInfo(path="x.py", language="java", classes=[None, {"name": "Bar", "methods": []}])
     result = extract_classes(code, info)
     # 业务期望：只提取 Bar，跳过 None
     assert len(result) == 1
@@ -560,7 +563,7 @@ def test_extract_classes_non_python_class_entry_none():
 # 业务逻辑：语法错误时应回退到 info.classes。
 def test_extract_classes_python_syntax_error_ignores_info_classes():
     code = "def foo(:"  # syntax error
-    info = FileInfo(language="python", classes=[{"name": "Fallback", "methods": []}])
+    info = FileInfo(path="x.py", language="python", classes=[{"name": "Fallback", "methods": []}])
     result = extract_classes(code, info)
     # 业务期望：应回退到 info.classes
     assert len(result) == 1
@@ -569,7 +572,7 @@ def test_extract_classes_python_syntax_error_ignores_info_classes():
 
 def test_extract_classes_python_empty_code():
     code = ""
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     assert result == []
 
@@ -578,7 +581,7 @@ def test_extract_classes_python_empty_code():
 # 对 Java/C 等语言无效。业务逻辑：应使用语言无关的截断标记。
 def test_extract_classes_non_python_truncation_marker_invalid_for_java():
     code = "x" * 20001
-    info = FileInfo(language="java", classes=[{"name": "BigClass", "methods": []}])
+    info = FileInfo(path="x.py", language="java", classes=[{"name": "BigClass", "methods": []}])
     result = extract_classes(code, info)
     assert len(result) == 1
     source = result[0]["source"]
@@ -589,7 +592,7 @@ def test_extract_classes_non_python_truncation_marker_invalid_for_java():
 def test_extract_classes_non_python_truncation_boundary():
     # 恰好 20000 字符，不应截断
     code = "x" * 20000
-    info = FileInfo(language="java", classes=[{"name": "BoundaryClass", "methods": []}])
+    info = FileInfo(path="x.py", language="java", classes=[{"name": "BoundaryClass", "methods": []}])
     result = extract_classes(code, info)
     assert len(result) == 1
     assert result[0]["source"] == code
@@ -604,7 +607,7 @@ class AsyncClass:
     async def fetch(self, url):
         pass
 """
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     assert len(result) == 1
     methods = result[0]["methods"]
@@ -619,7 +622,7 @@ class MyClass:
     def method(self, x, y=10, *args, **kwargs):
         pass
 """
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     assert len(result) == 1
     methods = result[0]["methods"]
@@ -640,7 +643,7 @@ class Outer:
             pass
         return inner_helper
 """
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     assert len(result) == 1
     methods = result[0]["methods"]
@@ -654,7 +657,7 @@ class Outer:
 # 业务逻辑：应使用 info.classes 中的 bases 信息。
 def test_extract_classes_non_python_missing_bases():
     code = "class Foo extends Bar {}"
-    info = FileInfo(language="java", classes=[{"name": "Foo", "bases": "Bar", "methods": []}])
+    info = FileInfo(path="x.py", language="java", classes=[{"name": "Foo", "bases": "Bar", "methods": []}])
     result = extract_classes(code, info)
     assert len(result) == 1
     # 业务期望：bases 应从 info.classes 中提取
@@ -665,7 +668,7 @@ def test_extract_classes_non_python_missing_bases():
 # 业务逻辑：应使用 info.classes 中的 docstring 信息。
 def test_extract_classes_non_python_docstring_missing():
     code = "class Foo {}"
-    info = FileInfo(language="java", classes=[{"name": "Foo", "methods": [], "docstring": "A foo class"}])
+    info = FileInfo(path="x.py", language="java", classes=[{"name": "Foo", "methods": [], "docstring": "A foo class"}])
     result = extract_classes(code, info)
     assert len(result) == 1
     # 业务期望：docstring 应从 info.classes 中提取
@@ -676,16 +679,18 @@ def test_extract_classes_non_python_docstring_missing():
 # 业务逻辑：应跳过没有 name 的类条目。
 def test_extract_classes_non_python_missing_name_skipped():
     code = "class Foo {}"
-    info = FileInfo(language="java", classes=[{"methods": []}, {"name": "Valid", "methods": []}])
+    info = FileInfo(path="x.py", language="java", classes=[{"methods": []}, {"name": "Valid", "methods": []}])
     result = extract_classes(code, info)
-    # 业务期望：只提取 Valid，跳过没有 name 的条目
-    assert len(result) == 1
-    assert result[0]["name"] == "Valid"
+    # 裁决（2026-12-22）：与 missing_name_key 矛盾——定容错语义：缺 name
+    # 生成空串条目（回退路径容错），不跳过
+    assert len(result) == 2
+    assert result[0]["name"] == ""
+    assert result[1]["name"] == "Valid"
 
 
 def test_extract_classes_non_python_empty_classes():
     code = "class Foo {}"
-    info = FileInfo(language="java", classes=[])
+    info = FileInfo(path="x.py", language="java", classes=[])
     result = extract_classes(code, info)
     assert result == []
 
@@ -700,7 +705,7 @@ class Mixed:
 
     CONSTANT = "hello"
 """
-    info = FileInfo(language="python", classes=[])
+    info = FileInfo(path="x.py", language="python", classes=[])
     result = extract_classes(code, info)
     assert len(result) == 1
     methods = result[0]["methods"]
@@ -786,7 +791,8 @@ def test_extract_classes_non_python_truncation_marker():
     long_code = "x = 1\n" * 4000  # 24000 字符
     info = SimpleNamespace(language="java", classes=[{"name": "Big", "methods": []}])
     result = extract_classes(long_code, info)
-    expected_source = long_code[:20000] + "\n# ...（已截断）"
+    # 截断标记是语言中立的（不是 Python 注释语法——Java 是 //）
+    expected_source = long_code[:20000] + "\n…（已截断）"
     assert result == [
         {
             "name": "Big",

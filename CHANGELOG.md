@@ -4,6 +4,21 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第二批：units/info.py 51 红（2026-12-22）
+
+全部真发现（无夹具噪音）——信息提取单元的 8 类真 bug：
+
+- **extract_docstring BFS 顺序**：ast.walk 是 BFS——顶层同名节点先于嵌套命中；改 DFS 前序（源码顺序）
+- **extract_imports 相对导入层级丢失**：from .foo import bar 丢点、from . import foo 整个被丢——保留 node.level 层级
+- **importable_names_from_code**：AnnAssign（x: int = 5）/ 元组解包 / try-except 块内定义未收集——递归收集模块级条件块
+- **is_nested_function 类方法误判**：ast.walk 把 ClassDef 内的方法当嵌套——递归扫描（函数内=嵌套，类内≠嵌套）
+- **scan_existing_tests 非递归**：glob 只扫顶层——rglob 递归 + 认 test_*.py 与 *_test.py 两种命名 + 只认真文件
+- **infer_module_path**：.pyi 剥 4 字符不是 3；__init__.py → 包本身（不是 pkg.__init__）；src 布局无 pyproject 时项目根=src 父目录
+- **extract_classes**：非 Python 截断标记是 Python 注释语法（Java 是 //）——语言中立标记；嵌套类（函数内/条件块内/类内）展开为独立审计单元；async 方法签名丢 async 前缀与返回注解；非 Python 分支携带 bases/docstring；语法错误回退 info.classes；缺 name 容错生成空串条目（裁决矛盾测试：容错优先于跳过）
+- **健壮性**：None/非 str 输入、null 字节（ValueError）、classes=None、非 dict 条目
+
+**实测**：info 产物 67/67 全绿；矛盾测试裁决记录（missing_name：容错 vs 跳过——定容错）。
+
 ### 自举裁决第一批：dispatch.py 52 红（2026-12-22）
 
 **接受的真发现（3 项）**：
