@@ -6,19 +6,51 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Callable
 
 
+def _sanitize_module(module_path: str) -> str:
+    """校验 module_path——空/None 回退到空字符串，避免 `from  import name` 语法无效。"""
+    if not module_path or not module_path.strip():
+        return ""
+    return module_path.strip()
+
+
+def _sanitize_name(name: str) -> str:
+    """校验 name——非法标识符/换行注入回退到 safe_name，避免生成的测试函数名语法无效。"""
+    if not name:
+        return "target"
+    # 换行/空格注入——替换为下划线
+    name = re.sub(r"[^\w]", "_", name)
+    # 数字开头非法——前缀下划线
+    if name[0].isdigit():
+        name = "_" + name
+    return name
+
+
+def _import_line(module_path: str, name: str) -> str:
+    """生成 import 行——module_path 为空时不生成 `from  import name`（语法无效）。"""
+    mp = _sanitize_module(module_path)
+    nm = _sanitize_name(name)
+    if mp:
+        return f"from {mp} import {nm}"
+    return f"# module_path 为空——请手动 import {nm}"
+
+
 def _fn_template(module_path: str, name: str) -> str:
+    mp = _sanitize_module(module_path)
+    nm = _sanitize_name(name)
+    import_line = f"from {mp} import {nm}" if mp else f"# module_path 为空——请手动 import {nm}"
     return (
         "## 模板（Python/pytest 示例）\n"
         "```python\n"
         "import pytest\n"
-        f"from {module_path} import {name}\n\n"
-        f"def test_{name}_bug_scenario():\n"
+        f"{import_line}\n\n"
+        f"def test_{nm}_bug_scenario():\n"
         "    # Bug: 描述发现的 bug\n"
-        f"    result = {name}(...)\n"
+        f"    result = {nm}(...)\n"
         "    assert result == expected_value  # 强断言：验证具体值\n"
         "    # 不要用 assert result is not None（弱断言）\n"
         "```\n\n"
@@ -26,40 +58,44 @@ def _fn_template(module_path: str, name: str) -> str:
 
 
 def _mock_template(module_path: str, name: str) -> str:
+    mp = _sanitize_module(module_path)
+    nm = _sanitize_name(name)
     return (
         "## 模板（Python/pytest 示例）\n"
         "```python\n"
         "import pytest\n"
         "from unittest.mock import patch, MagicMock\n"
-        f"from {module_path} import {name}\n\n"
-        f"def test_{name}_behavior_with_mock():\n"
+        + _import_line(mp, nm) + "\n\n"
+        f"def test_{nm}_behavior_with_mock():\n"
         "    mock_dep = MagicMock(return_value=EXPECTED_EXTERNAL_RESULT)\n"
-        f"    with patch(\"{module_path}.requests.get\", mock_dep):\n"
-        f"        result = {name}(...)\n"
+        f"    with patch(\"{mp}.requests.get\", mock_dep):\n"
+        f"        result = {nm}(...)\n"
         "    assert result == expected_value          # 强断言：业务结果\n"
         "    mock_dep.assert_called_once_with(...)    # 断言外部调用契约\n\n"
-        f"def test_{name}_handles_external_failure():\n"
-        f"    with patch(\"{module_path}.requests.get\", side_effect=TimeoutError(\"timeout\")):\n"
+        f"def test_{nm}_handles_external_failure():\n"
+        f"    with patch(\"{mp}.requests.get\", side_effect=TimeoutError(\"timeout\")):\n"
         "        with pytest.raises(...):\n"
-        f"            {name}(...)\n"
+        f"            {nm}(...)\n"
         "```\n\n"
     )
 
 
 def _async_template(module_path: str, name: str) -> str:
+    mp = _sanitize_module(module_path)
+    nm = _sanitize_name(name)
     return (
         "## 模板（Python/pytest 示例）\n"
         "```python\n"
         "import pytest\n"
+        "import asyncio\n"
         "from unittest.mock import AsyncMock, patch\n"
-        f"from {module_path} import {name}\n\n"
-        "@pytest.mark.asyncio\n"
-        f"async def test_{name}_behavior():\n"
+        + _import_line(mp, nm) + "\n\n"        "@pytest.mark.asyncio\n"
+        f"async def test_{nm}_behavior():\n"
         "    # 描述针对什么缺陷/边界\n"
-        f"    result = await {name}(...)\n"
+        f"    result = await {nm}(...)\n"
         "    assert result == expected_value  # 强断言：协程结果的具体值\n\n"
         "@pytest.mark.asyncio\n"
-        f"async def test_{name}_timeout_or_cancel():\n"
+        f"async def test_{nm}_timeout_or_cancel():\n"
         "    with pytest.raises(asyncio.TimeoutError):\n"
         "        await asyncio.wait_for(..., timeout=0.01)\n"
         "```\n\n"
@@ -67,24 +103,27 @@ def _async_template(module_path: str, name: str) -> str:
 
 
 def _class_template(module_path: str, name: str) -> str:
+    mp = _sanitize_module(module_path)
+    nm = _sanitize_name(name)
     return (
         "## 模板（Python/pytest 示例）\n"
         "```python\n"
         "import pytest\n"
-        f"from {module_path} import {name}\n\n"
-        f"def test_{name.lower()}_behavior_scenario():\n"
+        + _import_line(mp, nm) + "\n\n"        f"def test_{nm.lower()}_behavior_scenario():\n"
         "    # 描述这个测试针对什么不变量/边界\n"
-        f"    obj = {name}(...)\n"
+        f"    obj = {nm}(...)\n"
         "    obj.method(...)\n"
         "    assert obj.state_field == expected_value  # 强断言：验证状态/返回值\n\n"
-        f"def test_{name.lower()}_rejects_invalid_input():\n"
+        f"def test_{nm.lower()}_rejects_invalid_input():\n"
         f"    with pytest.raises(ValueError):\n"
-        f"        {name}(invalid_arg)\n"
+        f"        {nm}(invalid_arg)\n"
         "```\n\n"
     )
 
 
 def _circular_template(module_path: str, name: str) -> str:
+    mp = _sanitize_module(module_path)
+    nm = _sanitize_name(name)
     return (
         "## 模板（Python/pytest 示例）\n"
         "```python\n"
@@ -92,10 +131,9 @@ def _circular_template(module_path: str, name: str) -> str:
         "import pytest\n"
         "from unittest.mock import MagicMock\n\n"
         "# 方式一：stub 打破循环\n"
-        "sys.modules.setdefault(\"other_member_module\", MagicMock())\n"
-        f"from {module_path} import {name}\n\n"
-        f"def test_{name}_behavior_scenario():\n"
-        f"    result = {name}(...)\n"
+        f"sys.modules.setdefault(\"{mp or 'circular_dep'}\", MagicMock())\n"
+        + _import_line(mp, nm) + "\n\n"        f"def test_{nm}_behavior_scenario():\n"
+        f"    result = {nm}(...)\n"
         "    assert result == expected_value\n"
         "```\n\n"
     )

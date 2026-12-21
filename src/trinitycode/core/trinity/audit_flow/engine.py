@@ -56,15 +56,26 @@ async def _run_analysis(ctx_code: str, name: str) -> str:
         analyzer = FunctionAnalyzer()
         analysis = await analyzer.analyze(_Segment(name, ctx_code))
         if isinstance(analysis, FunctionAnalysis):
+            # None 安全——分析器返回 None 字段时不崩（自审计发现的静默丢弃 bug）
+            ft = analysis.function_type
+            ft_val = ft.value if ft is not None else "unknown"
+            rl = analysis.risk_level
+            rl_val = rl.value if rl is not None else "unknown"
+            ts = analysis.test_scenarios or []
             analysis_str = (
-                f"- 函数类型: {analysis.function_type.value}\n"
-                f"- 业务目的: {analysis.purpose}\n"
-                f"- 风险级别: {analysis.risk_level.value}\n"
-                f"- 建议测试场景: {', '.join(analysis.test_scenarios)}\n"
+                f"- 函数类型: {ft_val}\n"
+                f"- 业务目的: {analysis.purpose or ''}\n"
+                f"- 风险级别: {rl_val}\n"
+                f"- 建议测试场景: {', '.join(ts)}\n"
             )
             if analysis.business_rules:
-                rules_str = "; ".join(r.description for r in analysis.business_rules[:5])
-                analysis_str += f"- 业务规则: {rules_str}\n"
+                # description 为 None 时跳过——join 遇到 None 会 TypeError
+                rules_str = "; ".join(
+                    r.description for r in analysis.business_rules[:5]
+                    if r.description
+                )
+                if rules_str:
+                    analysis_str += f"- 业务规则: {rules_str}\n"
             if analysis.execution_paths:
                 paths_str = "\n".join(
                     f"  - 条件: {p.condition} → 结果: {p.outcome or '继续'}"
@@ -73,7 +84,7 @@ async def _run_analysis(ctx_code: str, name: str) -> str:
                 analysis_str += f"- 执行路径:\n{paths_str}\n"
             if analysis.data_flows:
                 flows_str = "\n".join(
-                    f"  - {f.input_name}: {' → '.join(f.transformations)}"
+                    f"  - {f.input_name}: {' → '.join(f.transformations or [])}"
                     for f in analysis.data_flows[:5]
                 )
                 analysis_str += f"- 数据流:\n{flows_str}\n"
@@ -379,7 +390,10 @@ async def run_strategy(
             all_errors.extend(obj_errors)
 
         # quick：跳过逐对象执行——统计由合并阶段（merge_and_rerun）接管
-        exec_result = {"passed": 0, "failed": 0, "error": ""}
+        # standard/deep：保留最后一次执行结果——无条件重置为 0 会覆盖真实统计
+        # （自审计发现的 bug：total_passed/total_failed 被覆盖为 0）
+        if execution is None or not execution.per_object_exec:
+            exec_result = {"passed": 0, "failed": 0, "error": ""}
 
         # 最终防线：Python 语法必须可编译（防止残留无效代码进入合并产物）
         if is_python:

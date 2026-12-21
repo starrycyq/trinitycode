@@ -259,22 +259,22 @@ _settings_lock = threading.Lock()
 def get_settings() -> Settings:
     """获取全局设置实例。
 
-    线程安全的单例实现。
+    线程安全的单例实现——双重检查锁的读必须在锁内，
+    否则线程 B 可能看到 _settings 非 None（线程 A 刚赋值）但 load_from_file() 尚未完成。
 
     Returns:
         全局 Settings 实例
     """
     global _settings
 
-    if _settings is None:
-        with _settings_lock:
-            if _settings is None:
-                try:
-                    _settings = Settings()
-                    _settings.load_from_file()
-                except Exception:
-                    _settings = None
-                    raise
+    with _settings_lock:
+        if _settings is None:
+            try:
+                _settings = Settings()
+                _settings.load_from_file()
+            except Exception:
+                _settings = None
+                raise
 
     return _settings
 
@@ -296,7 +296,8 @@ def init_config() -> None:
     if api_url:
         import os
         os.environ["TRINITYCODE_API_URL"] = api_url
-        settings.llm_provider = api_url  # 临时存到 llm_provider 字段
+        # llm_provider 字段已弃用——存 URL 是历史遗留用法，
+        # 实际 API 地址由 llm_api_url 环境变量或用户直接配置
 
     try:
         model = input("模型名: ").strip()
@@ -324,9 +325,11 @@ def init_config() -> None:
             if 0.0 <= coverage_val <= 100.0:
                 settings.target_coverage = coverage_val
             else:
-                print(f"覆盖率超出范围 [0, 100]，使用默认值 {settings.target_coverage}")
+                print(f"覆盖率超出范围 [0, 100]，重置为默认值 80.0")
+                settings.target_coverage = 80.0
         except ValueError:
-            print("无效的覆盖率值，使用默认值")
+            print("无效的覆盖率值，重置为默认值 80.0")
+            settings.target_coverage = 80.0
 
     settings.save_to_file()
 
