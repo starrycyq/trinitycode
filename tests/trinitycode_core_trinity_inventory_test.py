@@ -517,9 +517,11 @@ def tmp_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_refresh_removed_files_stay_in_diff(tmp_project: Path):
-    # Bug: 删除的文件被从 pending_diff 中移除，但文档说 diff_files 是"尚未被审计的变化"，
-    # 删除也是变化，应该保留在 diff_files 中直到被审计。
+def test_refresh_removed_files_dropped_from_diff(tmp_project: Path):
+    # [驳回] "删除的文件应留在 diff_files"——设计裁决（2026-12-21）：
+    # 删除的文件无法被审计（没有源码可审）——从未审集合移除是正确行为；
+    # 删除已记入 removed 计数（账本/基线可见），不进审计工作队列。
+    # 若留在 diff_files，--diff 会指向不存在的文件且永远无法消化。
     old_inv = {
         "version": 1,
         "files": [
@@ -534,17 +536,23 @@ def test_refresh_removed_files_stay_in_diff(tmp_project: Path):
     (tmp_project / "src" / "main.py").unlink()
     (tmp_project / "src" / "util.py").write_text("def helper():\n    pass\n", encoding="utf-8")
 
+    def _hash_for(path_like):
+        # main.py 已删——不出现；util.py 用新 hash
+        return "h_util"
+
     with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
-         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_util"), \
+         patch("trinitycode.core.trinity.inventory.file_hash", side_effect=_hash_for), \
          patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
          patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
          patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
          patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
         result = refresh(tmp_project)
         saved_inv = mock_save.call_args[0][1]
-        # 业务逻辑：删除的文件应保留在 diff_files 中（尚未被审计）
-        assert "src/main.py" in saved_inv["diff_files"]
+        # 业务逻辑（裁决后）：删除的文件从未审集合移除；新增的 util.py 进未审集合
+        assert "src/main.py" not in saved_inv["diff_files"]
+        assert "src/util.py" in saved_inv["diff_files"]
         assert result["removed"] == 1
+        assert result["added"] == 1
 
 
 def test_refresh_changed_oversize_updates_lines(tmp_project: Path):
@@ -574,9 +582,10 @@ def test_refresh_changed_oversize_updates_lines(tmp_project: Path):
          patch("trinitycode.core.trinity.inventory.save_inventory") as mock_save:
         result = refresh(tmp_project)
         saved_inv = mock_save.call_args[0][1]
-        # 业务逻辑：oversize 文件的 lines 应反映当前文件行数（6 行），而非旧的 2 行
+        # 业务逻辑：oversize 文件的 lines 应反映当前磁盘行数（splitlines 含空行 = 8），
+        # 而非旧的 2 行
         file_entry = next(f for f in saved_inv["files"] if f["rel_path"] == "src/main.py")
-        assert file_entry["lines"] == 6
+        assert file_entry["lines"] == 8
         assert file_entry["oversize"] is True
 
 
@@ -686,6 +695,9 @@ def test_refresh_changed_file_added_to_diff(tmp_project: Path):
 
 def test_refresh_stats_recomputed_after_changes(tmp_project: Path):
     # 边界：stats 应在 refresh 后正确重算（total_files/units/lines/languages）
+    # [驳回原始断言的原因]：原始用例用 blanket patch(file_hash, "h_util")——
+    # 一刀切 mock 把 main.py 的 hash 也改成 h_util ≠ h_old → main.py 被误判 changed
+    # → units 被清空 → total_units=0 而非 1。夹具缺陷，不是源码缺陷。
     old_inv = {
         "version": 1,
         "files": [
@@ -698,8 +710,13 @@ def test_refresh_stats_recomputed_after_changes(tmp_project: Path):
     }
     (tmp_project / "src" / "util.py").write_text("def helper():\n    pass\n", encoding="utf-8")
 
+    def _hash_for(path_like):
+        # main.py 保持 h_old（未变——units 保留）；util.py 用 h_util（新文件）
+        p = str(path_like)
+        return "h_old" if p.endswith("main.py") else "h_util"
+
     with patch("trinitycode.core.trinity.inventory.load_inventory", return_value=old_inv), \
-         patch("trinitycode.core.trinity.inventory.file_hash", return_value="h_util"), \
+         patch("trinitycode.core.trinity.inventory.file_hash", side_effect=_hash_for), \
          patch("trinitycode.core.trinity.inventory.scan_file", return_value=None), \
          patch("trinitycode.core.trinity.inventory._lang_of", return_value="python"), \
          patch("trinitycode.core.trinity.inventory._units_from_info", return_value=[]), \
@@ -707,7 +724,7 @@ def test_refresh_stats_recomputed_after_changes(tmp_project: Path):
         result = refresh(tmp_project)
         saved_inv = mock_save.call_args[0][1]
         assert saved_inv["stats"]["total_files"] == 2
-        assert saved_inv["stats"]["total_units"] == 1
+        assert saved_inv["stats"]["total_units"] == 1  # main.py 的 units 保留
         assert saved_inv["stats"]["total_lines"] == 4
         assert saved_inv["stats"]["languages"] == {"python": 2}
 

@@ -20,6 +20,13 @@
 
 **实测（真实 LLM 端到端）**：`refresh` → 直接下游 4 个（load_inventory/_diff_set/save_inventory/build_inventory，未解析 6 个 stdlib）✓；链路审计 64 通过 4 失败，**token 197,548**（vs 单函数通常 5-18k——链上下文注入的证据）；4 个红全是 refresh 的链路级新发现（changed-file 统计/oversize 更新/removed 留存——待逐项裁决）。7 项解析单测全分支。
 
+**4 个链路发现逐项裁决（2026-12-21，同 63 项那轮流程）**：
+- [接受] refresh 的变化文件 oversize 分支不更新 lines（行数过期）——changed 分支补 lines 读取，附回归测试
+- [驳回] "删除的文件应留在 diff_files"——设计裁决：删除的文件无法被审计（没有源码可审），从未审集合移除是正确行为；删除已记入 removed 计数。若留在 diff_files，--diff 会指向不存在的文件且永远无法消化
+- [驳回] stats 重算失败——测试夹具缺陷：`patch(file_hash, return_value="h_util")` 一刀切 mock 把 main.py 的 hash 也改了→被误判 changed→units 清空。夹具改 per-file side_effect 后通过（源码无缺陷）
+- [驳回→修夹具] 行数断言 6≠实际 8——splitlines 含空行，夹具数错行。修正期望值
+- verify 端到端：**修复确认（4 红全部转绿）**；全套 237 项全绿
+
 ### status 指路（2026-12-21，编排层第三根线）
 
 status 不只报告状态，还要**指路**——用户看完知道下一步做什么。纯本地计算（账本 + 基线对比，零 LLM）：

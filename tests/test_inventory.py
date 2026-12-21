@@ -306,3 +306,20 @@ def test_baseline_units_malformed_inputs_tolerated():
     ]
     assert baseline_units({"files": [{"rel_path": "a.py", "file_hash": "h",
                                       "units": [{"name": "g", "kind": "function", "complexity": None}]}]})[0]["complexity"] == 0
+
+
+def test_refresh_oversize_changed_file_updates_lines(tmp_path: Path):
+    """链路发现（接受）：oversize 变化文件的 lines 必须反映当前磁盘内容。
+
+    修复前 changed 分支只更新 hash/units/oversize——oversize 文件的行数过期。
+    """
+    (tmp_path / "src").mkdir(parents=True)
+    # 不可解析内容（语法错误）→ scan_file 失败 → oversize 分支
+    big = "broken = =\n" * 20
+    (tmp_path / "src" / "big.py").write_text("x = 1\n", encoding="utf-8")
+    refresh(tmp_path)  # 基线：2 行
+    (tmp_path / "src" / "big.py").write_text(big, encoding="utf-8")  # 变化 → 20 行
+    r = refresh(tmp_path)
+    entry = next(f for f in r["inventory"]["files"] if f["rel_path"] == "src/big.py")
+    assert entry["lines"] == 20  # 核心修复：变化文件的行数反映当前磁盘内容
+    assert r["changed"] == 1  # hash 变化被检出

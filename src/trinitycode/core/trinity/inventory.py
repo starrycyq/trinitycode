@@ -252,7 +252,13 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
                     "units": _units_from_info(info), "oversize": False,
                 })
             else:
-                prev.update({"file_hash": fh, "units": [], "oversize": True})    # 删除的文件
+                # 变化但扫描不出（超大文件）——hash/oversize 更新，lines 也必须
+                # 反映当前磁盘内容（基线统计不因 oversize 过期——链路发现）
+                prev.update({
+                    "file_hash": fh,
+                    "lines": len((root / rel).read_text(encoding="utf-8", errors="ignore").splitlines()),
+                    "units": [], "oversize": True,
+                })
     removed_rels = set(old_by_rel) - set(new_hashes)
     if removed_rels:
         removed = len(removed_rels)
