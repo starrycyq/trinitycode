@@ -20,6 +20,7 @@ def suggest_next_steps(
     red_files: list[str],
     pending_by_file: dict[str, int],
     diff_pending_files: list[str],
+    covered_files: set[str] | None = None,
 ) -> list[str]:
     """账本状态 → 下一步建议（按优先级，最多给具体文件名）。
 
@@ -28,6 +29,8 @@ def suggest_next_steps(
         red_files: 产物里有红测试的文件——修复闭环入口
         pending_by_file: {文件: 待审单元数}——增量推进的主体
         diff_pending_files: 基线 diff 里未审的变化/新增文件
+        covered_files: 已有套件覆盖的文件——pending 排序时未覆盖优先
+            （审计高价值区：套件没测过的代码先审）
 
     Returns:
         建议行列表（按优先级；每行具体到文件名——指路要能直接行动）
@@ -51,7 +54,13 @@ def suggest_next_steps(
         )
 
     if pending_by_file:
-        ranked = sorted(pending_by_file.items(), key=lambda kv: -kv[1])
+        # 未覆盖文件优先（审计高价值区——套件没测过的代码先审），
+        # 同组内按待审单元数降序
+        covered = covered_files or set()
+        ranked = sorted(
+            pending_by_file.items(),
+            key=lambda kv: (kv[0] in covered, -kv[1]),
+        )
         top = ranked[:3]
         top_str = ", ".join(f"{rel}（{n} 单元）" for rel, n in top)
         suggestions.append(

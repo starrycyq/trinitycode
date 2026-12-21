@@ -1057,9 +1057,11 @@ def status(project_path: Path) -> None:
                     stale_units += 1
                     file_stale += 1
             if file_pending:
-                pending_by_file[rel] = file_pending
+                # 统一正斜杠（Windows 反斜杠与基线 existing_tests 的键失配——
+                # 同类真 bug：分解/指路全错）
+                pending_by_file[rel.replace("\\", "/")] = file_pending
             if file_stale and rel not in stale_files:
-                stale_files.append(rel)
+                stale_files.append(rel.replace("\\", "/"))
         s = summarize(project_path)
         # 红/绿计数取每文件最新一条（审计 token 行 或 verify 行——后者刷新前者：
         # verify 确认修复后，status 不能继续念旧的"发现 bug 63"）
@@ -1093,6 +1095,21 @@ def status(project_path: Path) -> None:
             click.echo(
                 f"  已有测试覆盖: {covered_files} 个文件 / {covered_units} 个单元"
                 f"（项目常规套件——审计时的参照系）"
+            )
+            # 待审分解——回答"为什么还有那么多要测"：
+            # 未覆盖文件的待审单元是审计高价值区（套件没测过的）；
+            # 已覆盖文件的待审单元是审计补强（套件已测，边际价值低）
+            pend_covered = sum(
+                n for rel, n in pending_by_file.items()
+                if rel.replace("\\", "/") in existing
+            )
+            pend_uncovered = sum(
+                n for rel, n in pending_by_file.items()
+                if rel.replace("\\", "/") not in existing
+            )
+            click.echo(
+                f"  待审分解: {pend_uncovered} 个单元在未覆盖文件（高优先）"
+                f" / {pend_covered} 个在已覆盖文件（套件已测——审计补强）"
             )
             # 清单视图：已测/未测具体文件（数据现成——用户要看明细）
             tested = sorted(
@@ -1149,6 +1166,7 @@ def status(project_path: Path) -> None:
             red_files=red_files,
             pending_by_file=pending_by_file,
             diff_pending_files=list(inv.get("diff_files") or []),
+            covered_files=set(existing),
         )
         click.echo("")
         for line in suggestions:

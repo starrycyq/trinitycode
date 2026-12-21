@@ -77,6 +77,22 @@ def test_pending_ranked_by_count():
     assert line.index("src/big.py") < line.index("src/mid.py") < line.index("src/small.py")
 
 
+def test_pending_uncovered_files_ranked_first():
+    """未覆盖文件优先（审计高价值区）——即使单元数少也排在已覆盖文件前。"""
+    suggestions = suggest_next_steps(
+        stale_files=[],
+        red_files=[],
+        pending_by_file={
+            "src/covered_big.py": 20,   # 已覆盖——套件测过，审计补强
+            "src/uncovered_small.py": 2,  # 未覆盖——套件没测过，高优先
+        },
+        diff_pending_files=[],
+        covered_files={"src/covered_big.py"},
+    )
+    line = suggestions[0]
+    assert line.index("src/uncovered_small.py") < line.index("src/covered_big.py")
+
+
 def test_pending_top3_truncation():
     pending = {f"src/f{i}.py": i + 1 for i in range(5)}
     suggestions = suggest_next_steps([], [], pending, [])

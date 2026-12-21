@@ -39,6 +39,15 @@ collected 行（tests_total 恒 0——改用 files_measured 展示）
   修 + 严格回归断言（宽松的 "未超支" in r 抓不到 stray paren）
 - verify 端到端：修复确认（budget 2 红 + inventory 4 红 + settings 3 红全部转绿）✓
 
+**待审分解 + 未覆盖优先（2026-12-21，用户"为什么还有那么多要测"的落地）**：
+- status 显示"待审分解: 112 个单元在未覆盖文件（高优先）/ 154 个在已覆盖
+  文件（套件已测——审计补强）"——回答"测试覆盖"与"工具审过"是两个维度：
+  套件覆盖 ≠ 工具审过，审计边际价值在未覆盖区最高
+- 指路排序改为未覆盖文件优先（suggest_next_steps 加 covered_files 参数）——
+  实测指路 top3 变成 exceptions.py/domain/models.py/tui/widgets.py（全未覆盖）
+- 连带修真 bug：Windows 反斜杠路径与基线 existing_tests 正斜杠键失配——
+  pending_by_file 键统一正斜杠（分解曾全错报 0/266，实测暴露）
+
 ### 初始化结果体现已有测试覆盖（2026-12-21，用户点破的第二个缺口）
 
 用户点破：初始化显示"265 待审"像从零开始——但项目常规套件（19 个测试文件）
