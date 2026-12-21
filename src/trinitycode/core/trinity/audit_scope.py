@@ -71,11 +71,12 @@ def select_pending(
     project_path: Path,
     info: FileInfo,
     function: str | None,
-) -> tuple[FileInfo, list[dict[str, Any]], bool]:
+) -> tuple[FileInfo, list[dict[str, Any]], set[str], bool]:
     """账本驱动的单元选择。
 
     Returns:
-        (filtered_info, pending_objs, skip_prefilter)
+        (filtered_info, pending_objs, done_names, skip_prefilter)
+        - done_names：该文件账本里已 done 的对象——引擎产物收敛时保留其段
         - --function 指定时：只带指定对象，skip_prefilter=True（点名的不走 LOW 风险跳过）
         - 无指定时：只带 pending/stale/error/blocked 对象（已 done 且未变的跳过）
     """
@@ -83,10 +84,11 @@ def select_pending(
     ledger_latest = latest_by_unit(load_ledger(project_path))
 
     all_objs = _objects_of(info)
+    done_names: set[str] = set()
     if function is not None:
         named = [o for o in all_objs if o.get("name") == function]
         if not named:
-            return info, [], True
+            return info, [], done_names, True
         # 点名 + 账本已 done 且源码未变 → 跳过（重审已审单元是浪费）
         # 点名 + stale/无记录/error → 审（用户点名优先于风险预过滤）
         fresh: list[dict[str, Any]] = []
@@ -94,26 +96,29 @@ def select_pending(
             h = object_hash(o.get("source") or "")
             st = unit_status(ledger_latest, rel_path, o.get("name", ""), h)
             if st == "done":
+                done_names.add(o["name"])
                 logger.info("点名对象 %s 已审且源码未变——跳过（重审浪费）", function)
             else:
                 fresh.append(o)
         if not fresh:
-            return info, [], True
+            return info, [], done_names, True
         fns = [f for f in (info.functions or []) if f.get("name") == function]
         cls = [c for c in (info.classes or []) if c.get("name") == function]
-        return replace(info, functions=fns, classes=cls), fresh, True
+        return replace(info, functions=fns, classes=cls), fresh, done_names, True
 
     pending: list[dict[str, Any]] = []
     for o in all_objs:
         h = object_hash(o.get("source") or "")
         st = unit_status(ledger_latest, rel_path, o.get("name", ""), h)
-        if st != "done":  # pending / stale / error / blocked 都要（重）审
+        if st == "done":
+            done_names.add(o["name"])
+        else:  # pending / stale / error / blocked 都要（重）审
             pending.append(o)
     # 过滤后的 FileInfo 只带待审对象——已 done 的不进引擎（不重审、不重烧）
     pend_names = {o["name"] for o in pending}
     fns = [f for f in (info.functions or []) if f.get("name") in pend_names]
     cls = [c for c in (info.classes or []) if c.get("name") in pend_names]
-    return replace(info, functions=fns, classes=cls), pending, False
+    return replace(info, functions=fns, classes=cls), pending, done_names, False
 
 
 def iter_scope(
@@ -122,8 +127,8 @@ def iter_scope(
     module: Path | None,
     function: str | None,
     diff_files: set[str] | None = None,
-) -> Iterator[tuple[FileInfo, list[dict[str, Any]], bool]]:
-    """范围 → 逐文件产出 (FileInfo, 待审对象, skip_prefilter)。
+) -> Iterator[tuple[FileInfo, list[dict[str, Any]], set[str], bool]]:
+    """范围 → 逐文件产出 (FileInfo, 待审对象, done_names, skip_prefilter)。
 
     扫描失败 / 无待审对象的文件自然跳过（不产出）。
     diff_files：--diff 模式——只处理这些相对路径的文件（基线 diff 检测到的
@@ -141,6 +146,6 @@ def iter_scope(
         if info is None:
             logger.warning("扫描失败（跳过）: %s", p)
             continue
-        filtered, pending, skip_pref = select_pending(project_path, info, function)
+        filtered, pending, done, skip_pref = select_pending(project_path, info, function)
         if pending:
-            yield filtered, pending, skip_pref
+            yield filtered, pending, done, skip_pref

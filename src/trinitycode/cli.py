@@ -751,7 +751,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
                 click.echo("基线 diff：没有未审的变化/新增文件——没有要审的")
             return
     scope = list(iter_scope(project_path, file_, module, function_, diff_set))
-    total_units = sum(len(pending) for _, pending, _ in scope)
+    total_units = sum(len(pending) for _, pending, _, _ in scope)
     if not scope:
         click.echo("没有待审单元（账本已覆盖该范围，或范围无代码对象）——用 trinitycode status 查看进度")
         return
@@ -768,7 +768,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
     if dry_:
         # 零 LLM 预览——范围解析到此为止，不烧一个 token
-        for info, pending, _ in scope:
+        for info, pending, _, _ in scope:
             rel = Path(info.path).relative_to(project_path)
             click.echo(f"  将审 {rel}（{len(pending)} 个待审单元）")
         click.echo(f"\n[dry] 共 {len(scope)} 个文件 / {total_units} 个待审单元——去掉 --dry 开始真实审计")
@@ -800,7 +800,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
     done_count = 0
     units_run = 0
-    for info, pending, skip_pref in scope:
+    for info, pending, done, skip_pref in scope:
         if limit and units_run >= limit:
             break
         units_run += len(pending)
@@ -809,7 +809,9 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
         try:
             report = asyncio.run(audit_one(
                 info, adapter, max_tokens=max_tokens,
-                intensity=intensity, skip_prefilter=skip_pref,
+                intensity=intensity,
+                skip_prefilter=skip_pref,  # 点名单对象才绕风险预过滤
+                done_objects=set(done),  # 账本 done 的对象——产物收敛保留其段
             ))
         except Exception as e:  # noqa: BLE001
             click.echo(f"  ✗ {rel_path} 执行异常: {e}", err=True)
@@ -966,10 +968,10 @@ def status(project_path: Path) -> None:
         click.echo(f"  已审完成: {s['units_done']}")
         click.echo(f"  待审:     {pending_units}")
         if findings:
-            click.echo(f"  发现 bug: {findings}（红测试在 tests/——修完转绿即回归套件）")
+            click.echo(f"  发现 bug: {findings}（红测试在产物文件——修完转绿；产物进不进你的测试套件由你决定）")
         if passed_total:
             note = f"（其中 {verified_green} 个文件的产物经 verify 确认全绿）" if verified_green else ""
-            click.echo(f"  回归资产: {passed_total} 项通过测试{note}")
+            click.echo(f"  当前产物: {passed_total} 项通过测试{note}")
         if stale_units:
             click.echo(f"  源码变更: {stale_units}（stale——audit 会自动重审）")
         if s["units_error"]:
@@ -1055,7 +1057,7 @@ def verify(project_path: Path, file_: Path | None) -> None:
         f"部分修复 {counts['partial']} / 仍红 {counts['red']} / 回归 {counts['regress']}"
     )
     if counts["fixed"] or counts["green"]:
-        click.echo("已确认的产物 = 回归资产——修复经真实测试验证，账本已记 verify 行")
+        click.echo("产物经真实测试验证，账本已记 verify 行——是否采纳进你的测试套件由你决定")
     if counts["red"] or counts["partial"]:
         click.echo("下一步: 修完剩下的红测试再跑 trinitycode verify 确认")
         sys.exit(1)

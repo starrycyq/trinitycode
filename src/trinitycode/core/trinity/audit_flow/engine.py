@@ -4,13 +4,15 @@ run_strategy() 是全部策略、全部语言共用的主流程：
 场景差异来自 StrategySpec（spec.py），语言差异来自 LangProfile（langs.py）。
 
 流程：对象遍历 → 信息单元 → 提示词单元 → LLM 生成+验证重试 → 执行 →
-失败分类反馈 → 机械剔除兜底 → 合并写入+重跑统计 → 覆盖率补测（仅 Python）。
+失败分类反馈 → 机械剔除兜底 → 产物收敛（段级替换，产物=当前审计输出的
+自洽形态）+ 重跑统计 → 覆盖率补测（仅 Python）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from trinitycode.core.trinity.audit_flow.langs import build_layout
 from trinitycode.core.trinity.audit_flow.spec import ExecutionSpec, StrategySpec
@@ -38,6 +40,68 @@ from trinitycode.core.trinity.audit_flow.units.rules import (
 from trinitycode.core.trinity.test_dispatcher import FileInfo, TestReport, trim_context
 
 logger = logging.getLogger(__name__)
+
+# 产物段标记（与 audit_runner._recover_done_objects 同款正则——两处解析必须一致）
+_SEGMENT_MARKER = re.compile(r"^# === (.+?) ===$")
+_UNMARKED_KEY = "__unmarked__"
+
+
+def parse_segments(code: str) -> dict[str, str]:
+    """产物代码 → {对象名: 段代码}；无标记的历史内容归入前导键。
+
+    段头格式：# === 对象名 ===（增量落盘写入的标记）。
+    段名允许空格（与恢复解析器一致）；无闭合 === 的行不是标记——
+    归入所在段内容，不丢。
+    """
+    segments: dict[str, str] = {}
+    preamble: list[str] = []
+    current: str | None = None
+    buf: list[str] = []
+    for line in code.splitlines(keepends=True):
+        m = _SEGMENT_MARKER.match(line.rstrip("\r\n"))
+        if m:
+            if current is not None:
+                segments[current] = "".join(buf).strip("\n")
+            current = m.group(1)
+            buf = []
+        elif current is not None:
+            buf.append(line)
+        else:
+            preamble.append(line)
+    if current is not None:
+        segments[current] = "".join(buf).strip("\n")
+    if preamble:
+        segments[_UNMARKED_KEY] = "".join(preamble)
+    return segments
+
+
+def consolidate_product(
+    existing: str,
+    new_segments: dict[str, str],
+    keep: set[str],
+) -> str:
+    """产物收敛——段级替换 + 保留 + 丢弃（原子重写的内容）。
+
+    产品边界（2026-12-21 修正）：工具负责产物自洽——产物 = 当前审计
+    输出的自洽形态；是否采纳进用户测试套件由用户决定（工具不代决）。
+
+    - 本轮重审对象 → 新代码替换旧段（不再盲追加同名遮蔽）
+    - keep 里的对象（本轮完成 + resume 跳过）→ 保留现有段
+    - 其余现有段 → 丢弃（源码中已消失/不在本轮范围）
+    - 无标记历史内容 → 保留为文件前导
+    """
+    parsed = parse_segments(existing)
+    preamble = parsed.pop(_UNMARKED_KEY, "")
+    parts: list[str] = []
+    if preamble.strip():
+        parts.append(preamble.rstrip("\n"))
+    # 段顺序：本轮新审的在前（审审顺序），保留的在后（原有顺序）
+    kept = [n for n in parsed if n in keep and n not in new_segments]
+    for name in list(new_segments.keys()) + kept:
+        code = new_segments.get(name) or parsed.get(name) or ""
+        if code.strip():
+            parts.append(f"# === {name} ===\n{code}")
+    return "\n\n".join(parts) + ("\n" if parts else "")
 
 
 async def _run_analysis(ctx_code: str, name: str) -> str:
@@ -204,9 +268,29 @@ async def run_strategy(
         objects = expanded
 
     async def _run(test_code: str) -> dict:
-        # 执行器内部是同步 subprocess，丢进线程池——
-        # 不阻塞事件循环（并发审计才能真并行，file_timeout 也才能生效）
-        return await asyncio.to_thread(run_tests, layout, test_code, file_path)
+        # 执行一律用临时文件（产物文件同目录——conftest 发现依赖它）——
+        # 产物文件（test_abs）只由收敛步写。执行器拿到 test_path 会覆写目标
+        # 文件（旧设计遗留）——直接指向产物文件会把整个产物抹成当前代码
+        # （实测：58 项前导被对象级执行全抹）。
+        import os
+        import tempfile
+
+        exec_layout = dict(layout)
+        tmp_dir = str(Path(test_abs).parent)
+        Path(tmp_dir).mkdir(parents=True, exist_ok=True)  # mkstemp 不建目录（旧执行器写前会建）
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{Path(test_abs).stem}_obj_", suffix=".py",
+            dir=tmp_dir,
+        )
+        os.close(fd)
+        exec_layout["test_abs"] = tmp_name
+        try:
+            return await asyncio.to_thread(run_tests, exec_layout, test_code, file_path)
+        finally:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
     all_errors: list[str] = []
     total_passed = 0
@@ -407,15 +491,32 @@ async def run_strategy(
         failed = exec_result.get("failed", 0)
         exec_error = exec_result.get("error", "")
 
-        # 单对象覆盖率（仅 Python 支持）
+        # 单对象覆盖率（仅 Python 支持）——临时文件测量：
+        # 产物文件只由收敛步写，覆盖率分析器不得写同名产物（实测会截断整个产物）
         if spec.per_object_coverage and is_python:
+            import os
+            import tempfile
+
             from trinitycode.core.trinity.local_executors import get_executor
-            cov_result = get_executor("coverage_analyzer")(
-                test_code=test_code,
-                source_code=obj_norm["source"],
-                file_path=file_path,
+            Path(test_abs).parent.mkdir(parents=True, exist_ok=True)  # mkstemp 不建目录
+            fd, cov_tmp = tempfile.mkstemp(
+                prefix=f".{Path(test_abs).stem}_cov_", suffix=".py",
+                dir=str(Path(test_abs).parent),
             )
-            total_coverage += cov_result.get("coverage", 0)
+            os.close(fd)
+            try:
+                cov_result = get_executor("coverage_analyzer")(
+                    test_code=test_code,
+                    source_code=obj_norm["source"],
+                    file_path=file_path,
+                    test_path=cov_tmp,
+                )
+                total_coverage += cov_result.get("coverage", 0)
+            finally:
+                try:
+                    os.unlink(cov_tmp)
+                except OSError:
+                    pass
 
         total_passed += passed
         total_failed += failed
@@ -438,18 +539,20 @@ async def run_strategy(
         except Exception as e:
             logger.warning("增量落盘失败 %s: %s", obj_norm["name"], e)
 
-        # ---- 合并写入 + 以合并后的真实文件重跑统计 ----
+    # ---- 产物收敛（常态，不是 resume 专用）：读现有产物 → 段级替换本轮
+    # 重审对象 → 保留 resume/未变对象的段 → 丢弃源码中已消失的段 →
+    # merge_and_rerun 原子重写并以收敛后的真实文件重跑统计 ----
     if all_test_code:
-        # resume 时文件已有增量落盘的内容（已完成对象的测试）——合并时保留
         existing_code = ""
-        if done_objects:  # 有已完成对象 = resume 场景
-            try:
-                with open(test_abs, "r", encoding="utf-8") as f:
-                    existing_code = f.read()
-            except Exception:
-                pass
-        if existing_code:
-            all_test_code = [existing_code] + all_test_code
+        try:
+            with open(test_abs, "r", encoding="utf-8") as f:
+                existing_code = f.read()
+        except Exception:
+            pass  # 文件不存在（首次审）——从空产物开始
+        new_segments = dict(zip(all_obj_names, all_test_code))
+        consolidated = consolidate_product(existing_code, new_segments, set(done))
+        all_test_code = [consolidated] if consolidated.strip() else []
+    if all_test_code:
         merged_code, merged_exec = await asyncio.to_thread(
             merge_and_rerun,
             layout, all_test_code, file_path,

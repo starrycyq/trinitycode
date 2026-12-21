@@ -248,7 +248,10 @@ def merge_and_rerun(
         layout["test_abs"] = test_abs
     path = Path(test_abs)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(merged_code, encoding="utf-8")
+    # 原子写（tmp + replace）——崩溃中途不留半截产物（产物收敛后的唯一写点）
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(merged_code, encoding="utf-8")
+    os.replace(tmp, path)
 
     return merged_code, run_tests(layout, merged_code, file_path)
 

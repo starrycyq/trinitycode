@@ -155,7 +155,7 @@ def test_iter_scope_diff_filter(tmp_path: Path):
     (tmp_path / "src" / "a.py").write_text("def f(): pass\n", encoding="utf-8")
     (tmp_path / "src" / "b.py").write_text("def g(): pass\n", encoding="utf-8")
     scope = list(iter_scope(tmp_path, None, None, None, diff_files={"src/b.py"}))
-    assert [Path(info.path).name for info, _, _ in scope] == ["b.py"]
+    assert [Path(info.path).name for info, _, _, _ in scope] == ["b.py"]
 
 
 def test_iter_scope_diff_empty_yields_nothing(tmp_path: Path):
@@ -163,3 +163,24 @@ def test_iter_scope_diff_empty_yields_nothing(tmp_path: Path):
     (tmp_path / "a.py").write_text("def f(): pass\n", encoding="utf-8")
     scope = list(iter_scope(tmp_path, None, None, None, diff_files=set()))
     assert scope == []
+
+
+def test_iter_scope_yields_done_names(tmp_path: Path):
+    """done_names 随范围一起产出——引擎产物收敛要据此保留已审对象的段。"""
+    from trinitycode.core.trinity.audit_scope import iter_scope
+    from trinitycode.core.trinity.ledger import append_record, object_hash
+    from trinitycode.core.trinity.test_dispatcher import scan_file
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("def f(): pass\ndef g(): pass\n", encoding="utf-8")
+    # source_hash 必须与 scan_file 提取的源码一致（不带尾换行）——否则判 stale
+    scanned = scan_file(str(tmp_path / "src" / "a.py"))
+    f_hash = object_hash(scanned.functions[0]["source"])
+    append_record(tmp_path, {"unit_id": "src/a.py::f", "file": "src/a.py",
+                            "object": "f", "source_hash": f_hash,
+                            "status": "done"})
+    scope = list(iter_scope(tmp_path, None, None, None))
+    assert len(scope) == 1
+    info, pending, done, skip_pref = scope[0]
+    assert [o["name"] for o in pending] == ["g"]  # f 已 done——只剩 g 待审
+    assert done == {"f"}
+    assert skip_pref is False

@@ -1236,7 +1236,16 @@ def execute_coverage_analyzer(**kwargs):
     module_path = ""
     project_root = ""
     test_file_path = None
-    if file_path:
+    # 调用方提供落盘位置时优先（与 pytest 执行器一致）——
+    # 引擎的单对象覆盖率测量传临时文件：产物文件只由收敛步写，
+    # 分析仪直接写同名产物会把整个产物截成裸代码（实测事故）
+    provided_test_path = kwargs.get("test_path") or ""
+    if provided_test_path:
+        test_file_path = Path(provided_test_path)
+        ok, write_err = _safe_write_test_file(test_file_path, test_code)
+        if not ok:
+            return {"success": False, "error": write_err}
+    elif file_path:
         fp = Path(file_path)
         parts = fp.parts
         for i, p in enumerate(parts):
