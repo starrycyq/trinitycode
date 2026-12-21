@@ -38,6 +38,27 @@
 - **卡点：GitHub 账号账单**——"recent account payments have failed or your spending limit needs to be increased"，job 没启动（10s 失败，非技术问题）。仓库公开与否与此无关（spending limit 是账号级）；已验证推送内容零密钥（API key/Bearer/api_key 赋值扫描全空，.env 未入库）
 - 备选：Gitee CI（国内托管，天翼端点网络必然通）
 
+### 自审计发现的 bug 修复（2026-12-20，单文件实测产出）
+
+三个文件（settings.py / spec.py / engine.py）单文件审计产出 72 条 bug 分析，去重后修复真 bug：
+
+**settings.py（26 条分析，修复 3 类真 bug）**
+- 双重检查锁竞态：`_settings` 在锁外被读取（第一次 `if _settings is None`）——线程 B 可能看到非 None 但 `load_from_file()` 尚未完成。修复：读移入锁内
+- coverage 越界/非数字不重置：打印提示但保留旧值——业务期望重置为默认值 80.0。修复：越界/非数字都重置 80.0
+- `llm_provider` 存 API URL：历史遗留用法，实际 API 地址应由环境变量配置。修复：不再写入 `llm_provider`
+
+**spec.py（9 条分析，修复 4 类真 bug）**
+- 空 `module_path` 生成 `from  import name`（语法无效）：新增 `_sanitize_module()` 回退空字符串，`_import_line()` 生成注释而非无效 import
+- `name` 非法标识符/换行注入：新增 `_sanitize_name()` 替换非法字符、数字开头前缀下划线
+- async 模板缺 `import asyncio`：`asyncio.TimeoutError`/`asyncio.wait_for` 用了但没导入。修复：加 `import asyncio`
+- circular 模板硬编码 `other_member_module`：改用实际 `module_path`
+
+**engine.py（37 条分析，修复 2 类真 bug）**
+- `_run_analysis` None 崩溃：`function_type.value`/`risk_level.value`/`test_scenarios` join/`business_rules` description join/`data_flows` transformations join——任一为 None 时 TypeError 静默丢弃整个分析。修复：全部 None 安全处理
+- `exec_result` 无条件重置为 0：standard/deep 档逐对象执行的真实统计被覆盖为 0（`total_passed`/`total_failed` 全 0）。修复：仅 quick 档重置，standard/deep 保留最后一次执行结果
+
+17 项单元测试（`tests/test_bug_fixes.py`）：竞态/越界重置/空 module/非法 name/asyncio 导入/None 安全/exec_result 不覆盖
+
 ### 增量落盘 + 对象级续跑（2026-12-20，根因修复）
 
 用户反馈："跑了 10 多次结果都丢了""明明有些审过了却从头来"。根因：engine.py 的 `merge_and_rerun`（写测试文件）只在**整个文件所有对象审完后**才调——超时/崩溃时，已审对象的成果只在内存 `obj_codes` 里，**不落盘**。checkpoint 同理——文件级粒度，超时文件重审从头来。
