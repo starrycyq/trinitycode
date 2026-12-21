@@ -926,10 +926,12 @@ def status(project_path: Path) -> None:
 
     if ledger:
         latest = latest_by_unit(ledger)
-        # 扫描当前项目对象，与账本对比算 pending/stale
+        # 扫描当前项目对象，与账本对比算 pending/stale（按文件聚合——指路要具体到文件）
         total_units = 0
         pending_units = 0
         stale_units = 0
+        stale_files: list[str] = []
+        pending_by_file: dict[str, int] = {}
         for p in collect_files(project_path, None, None):
             info = scan_file(str(p))
             if info is None:
@@ -938,14 +940,22 @@ def status(project_path: Path) -> None:
                 rel = str(p.relative_to(project_path))
             except ValueError:
                 continue
+            file_pending = 0
+            file_stale = 0
             for o in list(info.functions or []) + list(info.classes or []):
                 total_units += 1
                 st = unit_status(latest, rel, o.get("name", ""),
                                  object_hash(o.get("source") or ""))
                 if st == "pending":
                     pending_units += 1
+                    file_pending += 1
                 elif st == "stale":
                     stale_units += 1
+                    file_stale += 1
+            if file_pending:
+                pending_by_file[rel] = file_pending
+            if file_stale and rel not in stale_files:
+                stale_files.append(rel)
         s = summarize(project_path)
         # 红/绿计数取每文件最新一条（审计 token 行 或 verify 行——后者刷新前者：
         # verify 确认修复后，status 不能继续念旧的"发现 bug 63"）
@@ -984,6 +994,19 @@ def status(project_path: Path) -> None:
         if s["by_model"]:
             click.echo(f"  模型分布: {', '.join(f'{k} ×{v}' for k, v in s['by_model'].items())}")
         click.echo(f"  账本记录: {s['records']} 行（{project_path / '.trinitycode' / 'ledger.jsonl'}）")
+
+        # 指路（编排层第三根线）——账本状态 → 下一步建议（建议非命令）
+        from trinitycode.core.trinity.next_steps import suggest_next_steps
+        red_files = [rel for rel, r in latest_acct.items() if (r.get("failed") or 0) > 0]
+        suggestions = suggest_next_steps(
+            stale_files=stale_files,
+            red_files=red_files,
+            pending_by_file=pending_by_file,
+            diff_pending_files=list(inv.get("diff_files") or []),
+        )
+        click.echo("")
+        for line in suggestions:
+            click.echo(f"  {line}")
         return
 
     results = load_checkpoint(project_path)
