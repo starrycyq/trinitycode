@@ -4,6 +4,46 @@
 
 ## v3.3.0（未发布）
 
+### 初始化结果体现已有测试覆盖（2026-12-21，用户点破的第二个缺口）
+
+用户点破：初始化显示"265 待审"像从零开始——但项目常规套件（19 个测试文件）
+早就覆盖了很多代码。**基线纳入已有测试覆盖**：
+
+- `inventory._scan_existing_tests`：解析 tests/test_*.py 的
+  `from trinitycode.a.b import ...` → 映射源文件（带 .py 后缀——
+  真回归：少了后缀与基线文件条目全部失配，实测暴露）
+- 基线 `existing_tests` 字段：{源文件: 覆盖它的测试函数数}，refresh 每次重算
+  （套件会演进）；status 显示"已有测试覆盖: N 个文件 / M 个单元（项目常规套件——
+  审计时的参照系）"
+- 实测：trinitycode 自身 → **26 个文件 / 164 个单元已有覆盖**——
+  初始化结果不再是"从零开始"的假象
+
+**连带修的真 bug**：`("/".join(("src",) + mod.split(".")))` 元组+列表拼接
+TypeError——改 `("src", *mod.split("."))`。
+
+### 多语言环境冒烟 + 初始化体验（2026-12-21，用户点破的缺口）
+
+用户点破：五根线都在管道里，但**门没装**——audit 无 key 直接报错退出，
+init 命令孤立没人接；且我提的初始化检查又写成"查 pytest"（Python 中心主义
+——工具支持七种语言，环境检查必须按语言分派）。
+
+**新模块 `core/trinity/env_check.py`——语言第一列的 toolchain 检查**：
+- 七种语言各一条检查命令：python（当前解释器跑 pytest --version——
+  不是 PATH 里的 python，venv/多版本场景 PATH 的 python 可能不是这个）、
+  javascript/typescript（node）、rust（cargo）、go、zig、java（javac）
+- 检查方式：shutil.which + 版本命令冒烟（双保险——which 有但跑不起来也算缺失）
+- `check_project_toolchain`：按**项目实际语言分布**（基线 languages）只检查有的语言
+- 缺失如实报告：哪个语言缺什么工具 + 安装提示（go.dev/rustup/nodejs…）
+
+**CLI audit 入口接入**：
+- 基线刷新后、范围解析前跑环境冒烟（零 LLM）——缺失语言提前告知
+  （"对应文件审计会失败"），不审计中途才炸
+- 缺 key 报错改为引导："先跑 trinitycode init 配置，或 export TRINITYCODE_API_KEY"
+
+**实测**：trinitycode 自身（python）→ "1 种语言工具链全部可用（python）"✓；
+含 Go 文件的临时项目 → "go 工具链可用"（本机恰好装了 go——如实报可用）✓；
+缺失分支 8 项单测（which 缺失/多语言缺失报告/TS 走 node/未知语言不拦）。
+
 ### --budget token 预算上限（2026-12-21，编排层第五根线）
 
 "预算有限"旅程入口：本轮已花费达到预算即停止推进——已审部分落账本留痕，

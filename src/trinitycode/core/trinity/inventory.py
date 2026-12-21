@@ -81,6 +81,37 @@ def _units_from_info(info: Any) -> list[dict[str, Any]]:
     return units
 
 
+def _scan_existing_tests(project_root: Path) -> dict[str, int]:
+    """项目常规套件（tests/test_*.py）→ {源文件相对路径: 覆盖它的测试函数数}。
+
+    初始化要体现已有测试覆盖——"264 待审"不该看起来像从零开始：
+    项目很大一部分代码早就有测试（审计的参照系，engine 审计时注入 existing_tests）。
+    解析方式：测试文件里的 from trinitycode.a.b import ... → 映射到源文件。
+    """
+    import re
+
+    root = Path(project_root)
+    tests_dir = root / "tests"
+    if not tests_dir.is_dir():
+        return {}
+    counts: dict[str, int] = {}
+    for tf in sorted(tests_dir.glob("test_*.py")):
+        try:
+            text = tf.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        # 每个测试文件数出 test 函数数（粗略——一个测试函数一条覆盖边）
+        n_tests = len(re.findall(r"^\s*(?:async )?def test_", text, re.MULTILINE))
+        if n_tests == 0:
+            continue
+        # from trinitycode.a.b.c import X → 源文件 src/trinitycode/a/b/c.py
+        for m in re.finditer(r"from (trinitycode[\w.]*) import", text):
+            mod = m.group(1)
+            rel = "/".join(("src", *mod.split("."))) + ".py"
+            counts[rel] = counts.get(rel, 0) + n_tests
+    return counts
+
+
 def build_inventory(project_path: str | Path) -> dict[str, Any]:
     """全量体检——建立基线（语言归属 → 单元化 → 复杂度 → hash → 静态分布）。
 
@@ -147,6 +178,8 @@ def build_inventory(project_path: str | Path) -> dict[str, Any]:
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "updated_at": datetime.now().isoformat(timespec="seconds"),
         "files": files,
+        # 已有测试覆盖（项目常规套件——初始化结果要体现，不是从零开始）
+        "existing_tests": _scan_existing_tests(root),
         "stats": {
             "total_files": len(files),
             "total_units": units_total,
@@ -285,6 +318,7 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
             key=lambda x: -x["complexity"],
         )[:30],
     }
+    old["existing_tests"] = _scan_existing_tests(root)  # 已有测试覆盖——每次 refresh 重算（套件会演进）
     old["diff_files"] = sorted(pending_diff)  # 持久化——status 下次命令可见
     old["updated_at"] = datetime.now().isoformat(timespec="seconds")
     save_inventory(root, old)

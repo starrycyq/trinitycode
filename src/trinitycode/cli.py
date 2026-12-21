@@ -744,6 +744,16 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
     elif inv.get("changed") or inv.get("added") or inv.get("removed"):
         click.echo(f"基线更新: 新增 {inv['added']} / 变更 {inv['changed']} / 移除 {inv['removed']}")
 
+    # 环境冒烟（零 LLM）——按项目实际语言分布检查工具链（语言第一列）
+    from trinitycode.core.trinity.env_check import (
+        check_project_toolchain,
+        format_toolchain_report,
+    )
+    toolchain = check_project_toolchain(dict(inv["inventory"]["stats"].get("languages") or {}))
+    tc_report = format_toolchain_report(toolchain)
+    if tc_report:
+        click.echo(tc_report)
+
     # 范围解析 + 单元选择（不烧 token——纯本地扫描与账本对比）
     # --diff：未审 diff 集合（持久——只有审计消化才消失，status 等命令不会吃掉它）
     diff_set: set[str] | None = None
@@ -813,7 +823,11 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
             or ""
         )
     if not api_key:
-        click.echo("未提供 API key（--api-key 或环境变量 TRINITYCODE_API_KEY）", err=True)
+        click.echo(
+            "未提供 API key——先跑 trinitycode init 配置（接口地址/模型/key），"
+            "或 export TRINITYCODE_API_KEY=<你的 key>",
+            err=True,
+        )
         sys.exit(1)
     if not api_url:
         api_url = os.environ.get("TRINITYCODE_API_URL") or "https://api-maas.teleai.com.cn/v1/chat/completions"
@@ -1023,6 +1037,19 @@ def status(project_path: Path) -> None:
         click.echo(f"  单元总数: {total_units}")
         click.echo(f"  已审完成: {s['units_done']}")
         click.echo(f"  待审:     {pending_units}")
+        # 已有测试覆盖——初始化结果要体现项目常规套件（不是从零开始）
+        existing = inv.get("inventory", {}).get("existing_tests") or {}
+        if existing:
+            covered_files = 0
+            covered_units = 0
+            for f in inv.get("inventory", {}).get("files", []):
+                if f.get("rel_path", "") in existing:
+                    covered_files += 1
+                    covered_units += len(f.get("units", []))
+            click.echo(
+                f"  已有测试覆盖: {covered_files} 个文件 / {covered_units} 个单元"
+                f"（项目常规套件——审计时的参照系）"
+            )
         if findings:
             click.echo(f"  发现 bug: {findings}（红测试在产物文件——修完转绿；产物进不进你的测试套件由你决定）")
         if passed_total:

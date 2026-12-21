@@ -323,3 +323,26 @@ def test_refresh_oversize_changed_file_updates_lines(tmp_path: Path):
     entry = next(f for f in r["inventory"]["files"] if f["rel_path"] == "src/big.py")
     assert entry["lines"] == 20  # 核心修复：变化文件的行数反映当前磁盘内容
     assert r["changed"] == 1  # hash 变化被检出
+
+
+def test_scan_existing_tests_maps_to_py_files(tmp_path: Path):
+    """已有测试覆盖扫描——映射必须带 .py 后缀（真回归：少了后缀全部失配）。
+
+    项目常规套件 import trinitycode.x.y → 源文件 src/trinitycode/x/y.py——
+    初始化结果要体现已有覆盖（不是从零开始）。
+    """
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "src" / "trinitycode").mkdir(parents=True)
+    (tmp_path / "src" / "trinitycode" / "pkg").mkdir()
+    (tmp_path / "src" / "trinitycode" / "pkg" / "mod.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_mod.py").write_text(
+        "from trinitycode.pkg.mod import f\n\n\n"
+        "def test_f():\n"
+        "    assert f() == 1\n",
+        encoding="utf-8",
+    )
+    inv = build_inventory(tmp_path)
+    et = inv.get("existing_tests") or {}
+    assert "src/trinitycode/pkg/mod.py" in et  # 带 .py——与基线文件条目同格式
+    assert et["src/trinitycode/pkg/mod.py"] == 1
