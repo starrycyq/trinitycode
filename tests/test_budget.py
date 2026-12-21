@@ -59,3 +59,12 @@ def test_report_exact_budget_no_overspend_note():
     r = format_budget_report(500, 500, 0, 0)
     assert "未超支" in r
     assert "超支 " not in r  # 不带数字的超支说明（"超支 300"形态）不该出现
+
+
+def test_report_within_budget_no_stray_paren():
+    """真回归（审计发现）：未超支分支曾输出 stray 右括号"未超支）"——
+    严格形态断言（宽松的 "未超支" in r 抓不到 stray paren）。"""
+    r = format_budget_report(500, 1000, 3, 5)
+    assert "本轮已用 500，未超支——剩余" in r  # 逗号后直接"未超支"，无 stray 括号
+    assert "未超支）" not in r
+    assert r.endswith("（账本已记已审部分）")  # 尾部括号配对完整

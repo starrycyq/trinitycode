@@ -36,7 +36,7 @@ def format_budget_report(
     over = spent > budget
     head = (
         f"预算停止: 预算 {budget:,} token，本轮已用 {spent:,}"
-        + (f"（超支 {spent - budget:,}——最后一个文件的代价）" if over else "，未超支）")
+        + (f"（超支 {spent - budget:,}——最后一个文件的代价）" if over else "，未超支")
     )
     tail = (
         f"剩余 {remaining_files} 个文件 / {remaining_units} 个单元未审——"

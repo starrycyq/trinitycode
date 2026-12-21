@@ -33,6 +33,12 @@
 （--cov-report=json 默认写根目录——改显式路径）；-q 模式不打印
 collected 行（tests_total 恒 0——改用 files_measured 展示）
 
+**budget.py 审计 2 个发现逐项裁决（2026-12-21）**：
+- [接受] 未超支分支 stray 右括号"未超支）"——我修超支分支括号配对时
+  漏了未超支分支（原始代码 else 分支就有 stray paren，审计抓到）；
+  修 + 严格回归断言（宽松的 "未超支" in r 抓不到 stray paren）
+- verify 端到端：修复确认（budget 2 红 + inventory 4 红 + settings 3 红全部转绿）✓
+
 ### 初始化结果体现已有测试覆盖（2026-12-21，用户点破的第二个缺口）
 
 用户点破：初始化显示"265 待审"像从零开始——但项目常规套件（19 个测试文件）
