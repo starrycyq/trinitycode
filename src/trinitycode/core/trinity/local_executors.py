@@ -80,6 +80,23 @@ def _unique_test_name(file_path: str, project_root: str, suffix: str) -> str:
         return (Path(file_path).stem if file_path else "test") + suffix
 
 
+def _sandboxed_env() -> dict:
+    """生成/产物测试的运行环境——HOME 沙箱化。
+
+    生成的测试可能写 Path.home()（如配置文件）；不隔离会污染开发者真实的
+    ~/.trinitycode（实测发生过：产物测试把 target_coverage 写成 0.0、
+    llm_model 写成 gpt-4）。沙箱目录留在系统临时区（KB 级，操作系统周期清理）。
+    """
+    import tempfile
+    env = os.environ.copy()
+    sandbox = Path(tempfile.mkdtemp(prefix="trinity_home_sandbox_"))
+    env["USERPROFILE"] = str(sandbox)
+    env["HOME"] = str(sandbox)
+    env.pop("HOMEDRIVE", None)
+    env.pop("HOMEPATH", None)
+    return env
+
+
 def _get_zone(file_path: Path, project_root: Path) -> str:
     """判断文件所属区域。
 
@@ -1118,7 +1135,7 @@ def execute_pytest_executor(**kwargs):
         if _check.returncode != 0:
             return {"success": False, "error": "pytest 未安装，请运行: pip install pytest"}
 
-        env = os.environ.copy()
+        env = _sandboxed_env()
         pythonpath_parts = []
         if src_dir:
             pythonpath_parts.append(src_dir)
@@ -1261,7 +1278,7 @@ def execute_coverage_analyzer(**kwargs):
         if _check.returncode != 0:
             return {"success": False, "error": "pytest-cov 未安装，覆盖率分析不可用"}
 
-        env = os.environ.copy()
+        env = _sandboxed_env()
         env["PYTHONPATH"] = src_dir + os.pathsep + env.get("PYTHONPATH", "")
 
         result = subprocess.run(

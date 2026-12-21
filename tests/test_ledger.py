@@ -146,3 +146,20 @@ def test_collect_files_single_file(tmp_path: Path):
     f.write_text("def f(): pass\n", encoding="utf-8")
     files = collect_files(tmp_path, Path("x.py"), None)
     assert [p.name for p in files] == ["x.py"]
+
+
+def test_iter_scope_diff_filter(tmp_path: Path):
+    """--diff 模式：只处理 diff 集合里的文件，其他文件自然跳过。"""
+    from trinitycode.core.trinity.audit_scope import iter_scope
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("def f(): pass\n", encoding="utf-8")
+    (tmp_path / "src" / "b.py").write_text("def g(): pass\n", encoding="utf-8")
+    scope = list(iter_scope(tmp_path, None, None, None, diff_files={"src/b.py"}))
+    assert [Path(info.path).name for info, _, _ in scope] == ["b.py"]
+
+
+def test_iter_scope_diff_empty_yields_nothing(tmp_path: Path):
+    from trinitycode.core.trinity.audit_scope import iter_scope
+    (tmp_path / "a.py").write_text("def f(): pass\n", encoding="utf-8")
+    scope = list(iter_scope(tmp_path, None, None, None, diff_files=set()))
+    assert scope == []

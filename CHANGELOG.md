@@ -4,6 +4,40 @@
 
 ## v3.3.0（未发布）
 
+### 修复验证闭环 verify（2026-12-21，编排层第二根线）
+
+审计发现 bug → 修复 → **verify 确认**——此前链条断在最后一环：修完了没人回头跑产物测试（常规套件 `python_files=test_*.py` 不收集 `*_test.py` 产物——settings.py 修完 bug 后 4 个红测试一直红着没人看见，verify 首跑当场抓到）。
+
+**新命令 `trinitycode verify [project] [--file F]`**（`core/trinity/verify.py`）：
+- **账本驱动的产物发现**：只认账本里真实审过的源文件推导产物路径（与引擎落盘同一命名来源）——用户自己的 `*_test.py` 测试不误认领，CI 丢失账本的孤儿产物不认领
+- **只跑不写**：重跑已落盘的审计产物（不重新生成），真实 pytest 子进程
+- **红/绿分账**：修复确认（红全转绿）/ 保持绿 / 部分修复 / 仍红 / **回归（绿转红）**；对比基线 = 账本里该文件最近一次审计的红数（verify 行不算审计结果）
+- **闭环反馈**：结果落账本 `file::verify` 行（独立 unit_id——不顶掉 `file::*` 的 token 行，status 的 token 统计不受影响）；有红退出码 1（CI 可用）
+- 12 项单元测试（真子进程跑真微型产物，不 mock：发现/过滤/五类分账/超时/账本行不顶 token 行/旧版行无计数如实说 None）
+
+**实测（真实端到端）**：settings.py 产物 4 红（init_config 接口地址丢弃 + 覆盖率 EOF 崩溃，见下）→ 修复 → verify 7 通过 0 失败 ✓；inventory.py 产物 63 红如实保持 ✓；退出码 1 ✓
+
+### HOME 沙箱（2026-12-21，verify 首跑抓到的污染事故）
+
+产物/生成测试可能写 `Path.home()`（如 `~/.trinitycode/config.json`）——不隔离直接污染开发者真实配置（实测：产物测试把真实 config.json 的 target_coverage 写成 0.0、llm_model 写成 gpt-4）。修复：`local_executors._sandboxed_env()`（USERPROFILE/HOME 指向独立临时沙箱，HOMEDRIVE/HOMEPATH 移除）应用到全部四个产物运行点——verify.run_product、execute_pytest_executor、execute_coverage_analyzer、execute.py 覆盖率测量（后者此前连 env 都没传，直接继承真实环境）。实测：verify 跑完全套产物后真实 config.json 零变化 ✓
+
+### audit --diff：持久化 diff 语义 + --dry 预览（2026-12-21）
+
+初版 --diff（未及提交）把 diff 当"本次 refresh 的变化"——**任何命令 refresh 基线都会吃掉 diff**：用户先跑 status 再跑 audit --diff，--diff 说"没有变化"——坏掉的承诺。修正为产品级语义：
+- **diff_files 是"尚未被审计的变化"**——持久化在基线里，status/dry/任何命令都不吃掉；只有审计真的完成（clear_diff）才消化；执行异常/报告带 error 的文件留在集合里等重试（重试时账本只挑 pending 单元，不重烧已完成的）
+- 删除的文件从未审集合移除；审过的文件再改自动重新进入
+- 首日无历史基线可对比——diff 为空，提示直接跑增量推进（防首日 --diff 触发全量审）
+- **`--dry`**：零 LLM 预览将审什么（范围解析在 key 检查之前——不需要 key 就能看范围）
+
+**实测（真实 LLM 端到端）**：`audit --diff --dry` 三连（dry→status→dry）diff 始终在（旧语义第二次就没了）✓；dry 精确识别 2 个变化文件、已被基线吸收的文件正确不在内 ✓；`audit --diff --module core/trinity` 真实审计 inventory.py（9 待审单元：51 通过 63 失败，token 476,443 推理 45%，7 单元 done）——剩余 2 单元（inventory_path/_lang_of，对象级执行异常）留在 diff 集合等重试，正是设计行为 ✓
+
+### 自审计续修（2026-12-21，verify 闭环内实修）
+
+- **settings.py init_config 两个真 bug**（verify 首跑抓到的未修完部分）：① 用户输入的接口地址只写环境变量就被丢弃——Settings 新增 `llm_api_url` 字段（非敏感，持久化到 config.json），摘要行显示真实地址；② 覆盖率提示遇 EOF（管道输入）直接抛异常、配置不保存——优雅降级保持默认值继续保存
+- **inventory.py refresh 单元提取漂移**（verify 入口 refresh 崩溃当场暴露）：`refresh` 的变化文件重扫分支把 `classes[].methods` 当 dict 列表取复杂度——实际是方法名字符串列表（`build_inventory` 早修过同样的 bug，`refresh` 里复制的那份没修，两处漂移）。抽共享 `_units_from_info()` 消灭三处重复，附回归测试
+
+## v3.3.0 前期（已提交部分）
+
 ### 项目基线（inventory）——工具记忆的"现状表"（2026-12-21）
 
 用户点破的产品级缺失：本工具是持续伴侣，不是一次性扫码器——**用户用工具的第一天，任何命令都自动完成初始化**：全量体检建立基线（语言归属 → 单元化 → 复杂度 → hash → 静态分布表）。之后每次使用自动 diff 更新（秒级、幂等）：新增文件补入、删除文件移除、变化文件更新。**基线对比即项目级 diff——不依赖 git**，非 git 项目也有完整体验。

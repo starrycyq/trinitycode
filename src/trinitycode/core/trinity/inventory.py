@@ -54,6 +54,29 @@ def _lang_of(p: Path) -> str:
     return _SUFFIX_LANG.get(p.suffix.lower(), "unknown")
 
 
+def _units_from_info(info: Any) -> list[dict[str, Any]]:
+    """FileInfo → 单元清单（build/refresh 共用——两处漂移出过真 bug）。
+
+    classes[].methods 是方法名字符串列表（不是 dict）——
+    类单元复杂度拿不到方法级数据，如实记 0，方法数单独记。
+    """
+    units: list[dict[str, Any]] = []
+    for f in (info.functions or []):
+        units.append({
+            "name": f.get("name", ""), "kind": "function",
+            "complexity": f.get("complexity") or 0,
+            "is_async": bool(f.get("is_async")),
+        })
+    for c in (info.classes or []):
+        methods = c.get("methods") or []
+        units.append({
+            "name": c.get("name", ""), "kind": "class",
+            "complexity": 0,  # 类单元复杂度待引擎评估（methods 是名字列表）
+            "methods": len(methods),
+        })
+    return units
+
+
 def build_inventory(project_path: str | Path) -> dict[str, Any]:
     """全量体检——建立基线（语言归属 → 单元化 → 复杂度 → hash → 静态分布）。
 
@@ -79,20 +102,7 @@ def build_inventory(project_path: str | Path) -> dict[str, Any]:
         fh = file_hash(p)
         info = scan_file(str(p))
         if info is not None:
-            units = []
-            for f in info.functions or []:
-                units.append({
-                    "name": f.get("name", ""), "kind": "function",
-                    "complexity": f.get("complexity") or 0,
-                    "is_async": bool(f.get("is_async")),
-                })
-            for c in info.classes or []:
-                methods = c.get("methods") or []
-                units.append({
-                    "name": c.get("name", ""), "kind": "class",
-                    "complexity": 0,  # 类单元复杂度待引擎评估（methods 是名字列表）
-                    "methods": len(methods),
-                })
+            units = _units_from_info(info)
             lang = info.language or _lang_of(p)
             lines = len(p.read_text(encoding="utf-8", errors="ignore").splitlines())
             files.append({
@@ -169,16 +179,23 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
     """每次命令入口自动调用——基线不存在则建立，存在则 diff 更新。
 
     幂等、秒级、零 LLM。返回值：
-        {changed: 变化文件数, added: 新增, removed: 移除, inventory: 基线}
+        {changed: 本次变化文件数, added: 本次新增, removed: 本次移除,
+         inventory: 基线, diff_files: 未审 diff 集合（持久——审计消化前不消失）}
     项目适应的核心：新增/删除/修改的文件自动反映进基线。
+
+    diff 语义（关键设计）：diff_files 不是"本次变化"，而是"尚未被审计的变化"——
+    任何命令 refresh 基线都不会吃掉它。只有审计真的审过该文件（audit --diff
+    或任何形态的 audit）才由 clear_diff 消化。否则用户先跑 status 再跑
+    audit --diff 时 diff 已被 status 吃掉——那是坏掉的承诺。
     """
     root = Path(project_path)
     old = load_inventory(root)
     if old is None:
         inv = build_inventory(root)
+        inv["diff_files"] = []  # 首日无历史基线可对比——diff 从第二天起才有意义
         save_inventory(root, inv)
-        return {"changed": inv["stats"]["total_files"], "added": inv["stats"]["total_files"],
-                "removed": 0, "inventory": inv, "first_time": True}
+        return {"changed": 0, "added": inv["stats"]["total_files"],
+                "removed": 0, "inventory": inv, "first_time": True, "diff_files": set()}
 
     # diff 更新——逐文件 hash 对比，只重扫变化的
     old_by_rel = {f["rel_path"]: f for f in old.get("files", [])}
@@ -197,28 +214,20 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
         new_hashes["/".join(rel_parts)] = file_hash(p)
 
     added = removed = changed = 0
+    pending_diff = set(old.get("diff_files") or [])  # 未审 diff——持久，审计消化前不消失
     files = list(old.get("files", []))
     for rel, fh in new_hashes.items():
         prev = old_by_rel.get(rel)
         if prev is None:
             added += 1
+            pending_diff.add(rel)
             # 新文件——全量体检单个文件
             info = scan_file(str(root / rel))
             units = []
             lang = _lang_of(root / rel)
             if info is not None:
                 lang = info.language or lang
-                units = [
-                    {"name": f.get("name", ""), "kind": "function",
-                     "complexity": f.get("complexity") or 0,
-                     "is_async": bool(f.get("is_async"))}
-                    for f in (info.functions or [])
-                ] + [
-                    {"name": c.get("name", ""), "kind": "class",
-                     "complexity": max((m.get("complexity") or 0 for m in (c.get("methods") or [])), default=0),
-                     "methods": len(c.get("methods") or [])}
-                    for c in (info.classes or [])
-                ]
+                units = _units_from_info(info)
             lines = len((root / rel).read_text(encoding="utf-8", errors="ignore").splitlines())
             files.append({
                 "rel_path": rel, "language": lang, "file_hash": fh,
@@ -227,24 +236,14 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
             })
         elif prev.get("file_hash") != fh:
             changed += 1
+            pending_diff.add(rel)
             # 变化文件——重新扫描，替换条目（单元变化由 ledger 侧对比 hash 发现 stale）
             info = scan_file(str(root / rel))
             if info is not None:
-                units = [
-                    {"name": f.get("name", ""), "kind": "function",
-                     "complexity": f.get("complexity") or 0,
-                     "is_async": bool(f.get("is_async"))}
-                    for f in (info.functions or [])
-                ] + [
-                    {"name": c.get("name", ""), "kind": "class",
-                     "complexity": max((m.get("complexity") or 0 for m in (c.get("methods") or [])), default=0),
-                     "methods": len(c.get("methods") or [])}
-                    for c in (info.classes or [])
-                ]
                 prev.update({
                     "file_hash": fh,
                     "lines": len((root / rel).read_text(encoding="utf-8", errors="ignore").splitlines()),
-                    "units": units, "oversize": False,
+                    "units": _units_from_info(info), "oversize": False,
                 })
             else:
                 prev.update({"file_hash": fh, "units": [], "oversize": True})    # 删除的文件
@@ -252,6 +251,7 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
     if removed_rels:
         removed = len(removed_rels)
         files = [f for f in files if f["rel_path"] not in removed_rels]
+        pending_diff -= removed_rels  # 删除的文件从未审集合移除
 
     # 统计重算
     languages: dict[str, int] = {}
@@ -273,10 +273,28 @@ def refresh(project_path: str | Path) -> dict[str, Any]:
             key=lambda x: -x["complexity"],
         )[:30],
     }
+    old["diff_files"] = sorted(pending_diff)  # 持久化——status 下次命令可见
     old["updated_at"] = datetime.now().isoformat(timespec="seconds")
     save_inventory(root, old)
     return {"changed": changed, "added": added, "removed": removed,
-            "inventory": old, "first_time": False}
+            "inventory": old, "first_time": False, "diff_files": pending_diff}
+
+
+def clear_diff(project_path: str | Path, rels: set[str]) -> None:
+    """审计消化 diff——成功审过的文件从未审集合移除（原子写）。
+
+    只有审计真的完成才调用（完成即提交原则）；执行异常/报告带 error 的文件
+    留在集合里等下次重试。任何形态的 audit 都消化（不只 --diff）——审过即无 diff。
+    """
+    inv = load_inventory(project_path)
+    if inv is None:
+        return
+    pending = set(inv.get("diff_files") or [])
+    remaining = pending - set(rels)
+    if remaining == pending:
+        return  # 没有要消化——不写盘
+    inv["diff_files"] = sorted(remaining)
+    save_inventory(project_path, inv)
 
 
 def baseline_units(inv: dict[str, Any]) -> list[dict[str, Any]]:

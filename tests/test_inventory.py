@@ -10,6 +10,7 @@ from pathlib import Path
 from trinitycode.core.trinity.inventory import (
     baseline_units,
     build_inventory,
+    clear_diff,
     inventory_path,
     load_inventory,
     refresh,
@@ -148,3 +149,85 @@ def test_baseline_units_flattened(tmp_path: Path):
     assert "simple" in names and "hard" in names and "foo" in names
     for u in units:
         assert u["file_hash"]  # 每单元带文件 hash（diff 查询的基础）
+
+
+# ===========================================================================
+# 未审 diff（持久——审计消化前不消失）
+# ===========================================================================
+
+def test_first_time_diff_is_empty(tmp_path: Path):
+    """首日无历史基线可对比——diff 从下一次改动起才有意义（不触发全量审）。"""
+    _mk_project(tmp_path)
+    r = refresh(tmp_path)
+    assert r["diff_files"] == set()
+
+
+def test_diff_persists_across_refresh(tmp_path: Path):
+    """关键语义：再来一条命令（refresh）不吃掉 diff——只有审计消化才消失。"""
+    _mk_project(tmp_path)
+    refresh(tmp_path)
+    (tmp_path / "src" / "a.py").write_text("def changed():\n    return 9\n", encoding="utf-8")
+    r1 = refresh(tmp_path)
+    assert r1["diff_files"] == {"src/a.py"}
+    # 模拟用户中途跑了别的命令（status 也会 refresh）——diff 必须还在
+    r2 = refresh(tmp_path)
+    assert r2["changed"] == 0  # 本次没有新变化
+    assert r2["diff_files"] == {"src/a.py"}  # 但未审 diff 仍在
+    # 落盘持久化——下次命令从盘上读回
+    assert load_inventory(tmp_path)["diff_files"] == ["src/a.py"]
+
+
+def test_clear_diff_consumes_audited_file(tmp_path: Path):
+    _mk_project(tmp_path)
+    refresh(tmp_path)
+    (tmp_path / "src" / "a.py").write_text("def changed():\n    return 9\n", encoding="utf-8")
+    (tmp_path / "new.py").write_text("def n(): pass\n", encoding="utf-8")
+    r = refresh(tmp_path)
+    assert r["diff_files"] == {"src/a.py", "new.py"}
+    clear_diff(tmp_path, {"src/a.py"})  # a.py 审过了
+    r2 = refresh(tmp_path)
+    assert r2["diff_files"] == {"new.py"}  # new.py 仍未审
+    # 审过的文件再改 → 重新进入未审集合
+    (tmp_path / "src" / "a.py").write_text("def changed_again():\n    return 1\n", encoding="utf-8")
+    r3 = refresh(tmp_path)
+    assert r3["diff_files"] == {"src/a.py", "new.py"}
+
+
+def test_clear_diff_noop_without_inventory(tmp_path: Path):
+    clear_diff(tmp_path, {"x.py"})  # 基线不存在——不炸不写盘
+    assert not inventory_path(tmp_path).exists()
+
+
+def test_removed_file_drops_from_diff(tmp_path: Path):
+    _mk_project(tmp_path)
+    refresh(tmp_path)
+    (tmp_path / "b.js").write_text("function foo() { return 2; }\n", encoding="utf-8")
+    (tmp_path / "new.py").write_text("def n(): pass\n", encoding="utf-8")
+    r = refresh(tmp_path)
+    assert r["diff_files"] == {"b.js", "new.py"}
+    (tmp_path / "b.js").unlink()
+    r2 = refresh(tmp_path)
+    assert r2["diff_files"] == {"new.py"}  # 删除的文件从未审集合移除
+
+
+def test_refresh_changed_file_with_class(tmp_path: Path):
+    """变化文件含类（methods 是方法名字符串列表）——refresh 重扫不炸。
+
+    真实回归：settings.py 首次进入重扫分支时 AttributeError——
+    refresh 复制的单元提取逻辑与 build_inventory 漂移（后者已修，前者没修）。
+    """
+    _mk_project(tmp_path)
+    (tmp_path / "src" / "cls.py").write_text(
+        "class Foo:\n    def a(self):\n        return 1\n    def b(self):\n        return 2\n",
+        encoding="utf-8",
+    )
+    refresh(tmp_path)
+    (tmp_path / "src" / "cls.py").write_text(
+        "class Foo:\n    def a(self):\n        return 3\n", encoding="utf-8",
+    )
+    r = refresh(tmp_path)  # 修复前在这里 AttributeError: 'str' object has no attribute 'get'
+    assert r["changed"] == 1
+    c = next(f for f in r["inventory"]["files"] if f["rel_path"] == "src/cls.py")
+    cls_unit = next(u for u in c["units"] if u["kind"] == "class")
+    assert cls_unit["name"] == "Foo"
+    assert cls_unit["methods"] == 1

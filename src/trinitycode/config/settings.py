@@ -47,6 +47,10 @@ class Settings(BaseSettings):
         default="",
         description="LLM 模型名称（用户自行配置）",
     )
+    llm_api_url: str = Field(
+        default="",
+        description="LLM 接口地址（OpenAI 兼容格式，非敏感——可持久化到配置文件）",
+    )
     llm_timeout: int = Field(
         default=300,
         description="LLM API 超时时间（秒）",
@@ -203,6 +207,7 @@ class Settings(BaseSettings):
         data = {
             "llm_provider": self.llm_provider,
             "llm_model": self.llm_model,
+            "llm_api_url": self.llm_api_url,
             "llm_timeout": self.llm_timeout,
             "llm_max_retries": self.llm_max_retries,
             "llm_temperature": self.llm_temperature,
@@ -232,6 +237,7 @@ class Settings(BaseSettings):
         return {
             "llm_provider": self.llm_provider,
             "llm_model": self.llm_model,
+            "llm_api_url": self.llm_api_url,
             "llm_timeout": self.llm_timeout,
             "llm_max_retries": self.llm_max_retries,
             "llm_temperature": self.llm_temperature,
@@ -296,8 +302,7 @@ def init_config() -> None:
     if api_url:
         import os
         os.environ["TRINITYCODE_API_URL"] = api_url
-        # llm_provider 字段已弃用——存 URL 是历史遗留用法，
-        # 实际 API 地址由 llm_api_url 环境变量或用户直接配置
+        settings.llm_api_url = api_url  # 持久化到配置文件——环境变量只活本次会话
 
     try:
         model = input("模型名: ").strip()
@@ -317,7 +322,11 @@ def init_config() -> None:
         print("✓ API Key 已设置")
 
     print("\n目标覆盖率:")
-    coverage = input(f"目标覆盖率百分比 [{settings.target_coverage}]: ").strip()
+    try:
+        coverage = input(f"目标覆盖率百分比 [{settings.target_coverage}]: ").strip()
+    except EOFError:
+        # EOF 优雅降级：保持默认覆盖率，继续完成保存（管道输入场景不能崩）
+        coverage = ""
 
     if coverage:
         try:
@@ -335,7 +344,7 @@ def init_config() -> None:
 
     config_path = Path.home() / ".trinitycode" / "config.json"
     print(f"\n✓ 配置已保存到: {config_path}")
-    print(f"✓ 接口地址: {settings.llm_provider or '（未设置）'}")
+    print(f"✓ 接口地址: {settings.llm_api_url or settings.llm_provider or '（未设置）'}")
     print(f"✓ 模型名称: {settings.llm_model or '（未设置）'}")
     print(f"✓ 目标覆盖率: {settings.target_coverage}%")
 

@@ -693,6 +693,8 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--file", "file_", type=click.Path(path_type=Path), default=None, help="指定文件（相对项目根或绝对路径）")
 @click.option("--function", "function_", type=str, default=None, help="指定函数/类名（配合 --file——单函数快审）")
 @click.option("--module", type=click.Path(path_type=Path), default=None, help="指定模块目录（模块批量审）")
+@click.option("--diff", "diff_", is_flag=True, help="只审未审 diff 文件（基线对比，不依赖 git；审计消化前持续存在）")
+@click.option("--dry", "dry_", is_flag=True, help="只解析范围显示将审什么，零 LLM 调用（不烧 token）")
 @click.option("--limit", type=int, default=0, help="最多推进 N 个单元（0=不限——推进到清空待审）")
 @click.option("--api-key", "-k", type=str, help="API Key")
 @click.option("--api-url", type=str, help="接口地址（OpenAI 兼容格式）")
@@ -701,16 +703,18 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--thinking-budget", type=int, default=8000, help="推理预算（0=不限制/关思考）")
 @click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度")
 def audit(project_path: Path, file_: Path | None, function_: str | None, module: Path | None,
-          limit: int, api_key: str, api_url: str, model: str,
+          diff_: bool, dry_: bool, limit: int, api_key: str, api_url: str, model: str,
           max_tokens: int, thinking_budget: int, intensity: str) -> None:
-    """范围化审计：单函数快审 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
+    """范围化审计：diff 快审 / 单函数 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
 
-    四种形态共用一条管道：范围 → 单元选择（账本对比）→ 执行 → 留存（账本+产物）。
+    所有形态共用一条管道：范围 → 单元选择（账本对比）→ 执行 → 留存（账本+产物）。
 
     无选项 = 增量推进：只审账本里没有的 / 源码变了的 / 出错的单元。
 
     用法：
       trinitycode audit                          # 增量推进全部待审单元
+      trinitycode audit --diff                   # 只审未审过的变化/新增（基线对比，不依赖 git）
+      trinitycode audit --diff --dry             # 看看 --diff 会审什么，零 token
       trinitycode audit --file src/x.py          # 指定文件
       trinitycode audit --file src/x.py --function run_strategy   # 单函数快审
       trinitycode audit --module src/core        # 模块批量
@@ -721,8 +725,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
     from trinitycode.core.trinity.audit_scope import iter_scope
     from trinitycode.core.trinity.ledger import append_record, object_hash, unit_id
-    from trinitycode.core.trinity.inventory import refresh as refresh_inventory
-    from trinitycode.tui.app import _CurlLLMAdapter
+    from trinitycode.core.trinity.inventory import refresh as refresh_inventory, clear_diff
 
     from dotenv import load_dotenv
     load_dotenv()
@@ -735,6 +738,41 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
                    f" / {s['total_lines']:,} 行（语言: {', '.join(f'{k} {v}' for k, v in list(s['languages'].items())[:4])}）")
     elif inv.get("changed") or inv.get("added") or inv.get("removed"):
         click.echo(f"基线更新: 新增 {inv['added']} / 变更 {inv['changed']} / 移除 {inv['removed']}")
+
+    # 范围解析 + 单元选择（不烧 token——纯本地扫描与账本对比）
+    # --diff：未审 diff 集合（持久——只有审计消化才消失，status 等命令不会吃掉它）
+    diff_set: set[str] | None = None
+    if diff_:
+        diff_set = set(inv.get("diff_files") or [])
+        if not diff_set:
+            if inv.get("first_time"):
+                click.echo("首次使用：还没有历史基线可对比——直接跑 audit 增量推进即可（--diff 从下一次改动起才有意义）")
+            else:
+                click.echo("基线 diff：没有未审的变化/新增文件——没有要审的")
+            return
+    scope = list(iter_scope(project_path, file_, module, function_, diff_set))
+    total_units = sum(len(pending) for _, pending, _ in scope)
+    if not scope:
+        click.echo("没有待审单元（账本已覆盖该范围，或范围无代码对象）——用 trinitycode status 查看进度")
+        return
+    if function_:
+        click.echo(f"单函数快审: {file_}::{function_}")
+    elif diff_:
+        click.echo(f"diff 审查: {len(diff_set)} 个未审变化/新增文件，其中 {len(scope)} 个有待审单元（共 {total_units} 个）")
+    elif file_:
+        click.echo(f"指定文件: {file_}")
+    elif module:
+        click.echo(f"指定模块: {module}")
+    else:
+        click.echo(f"增量推进: {len(scope)} 个文件有 {total_units} 个待审单元")
+
+    if dry_:
+        # 零 LLM 预览——范围解析到此为止，不烧一个 token
+        for info, pending, _ in scope:
+            rel = Path(info.path).relative_to(project_path)
+            click.echo(f"  将审 {rel}（{len(pending)} 个待审单元）")
+        click.echo(f"\n[dry] 共 {len(scope)} 个文件 / {total_units} 个待审单元——去掉 --dry 开始真实审计")
+        return
 
     if not api_key:
         api_key = (
@@ -752,25 +790,11 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
     if not model:
         model = os.environ.get("TRINITYCODE_MODEL") or "Xing4.1-Preview"
 
+    from trinitycode.tui.app import _CurlLLMAdapter
     adapter = _CurlLLMAdapter(
         key=api_key, model=model, url=api_url,
         thinking_budget=thinking_budget if thinking_budget > 0 else None,
     )
-
-    # 范围解析 + 单元选择（不烧 token——纯本地扫描与账本对比）
-    scope = list(iter_scope(project_path, file_, module, function_))
-    total_units = sum(len(pending) for _, pending, _ in scope)
-    if not scope:
-        click.echo("没有待审单元（账本已覆盖该范围，或范围无代码对象）——用 trinitycode status 查看进度")
-        return
-    if function_:
-        click.echo(f"单函数快审: {file_}::{function_}")
-    elif file_:
-        click.echo(f"指定文件: {file_}")
-    elif module:
-        click.echo(f"指定模块: {module}")
-    else:
-        click.echo(f"增量推进: {len(scope)} 个文件有 {total_units} 个待审单元")
 
     from trinitycode.core.trinity.audit_flow.dispatch import audit_one
 
@@ -830,6 +854,11 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
             f"通过 {getattr(report, 'tests_passed', 0):<4} 失败 {getattr(report, 'tests_failed', 0):<4} "
             f"token {tok:,}（推理 {spent.get('reasoning_tokens', 0):,}）"
         )
+
+        # 审计消化 diff（完成即提交）——成功审过的文件从未审集合移除；
+        # 执行异常（上面 continue）或报告带 error 的文件留在集合里等下次重试
+        if not getattr(report, "error", ""):
+            clear_diff(project_path, {rel_path.replace("\\", "/")})
 
     click.echo(f"\n推进完成: {done_count} 个单元落账本——trinitycode status 查看整体进度")
 
@@ -971,11 +1000,69 @@ def status(project_path: Path) -> None:
 
 
 @main.command()
+@click.argument("project_path", type=click.Path(exists=True, path_type=Path), default=".")
+@click.option("--file", "file_", type=click.Path(path_type=Path), default=None, help="只验证该源文件的产物")
+def verify(project_path: Path, file_: Path | None) -> None:
+    """修复验证闭环——重跑审计产物测试，红/绿分账确认修复。
+
+    审计发现 bug 后修完代码，用它确认修复有效：
+    红转绿 = 修复确认；仍红 = 未修完；绿转红 = 回归。
+    产物测试留在 tests/ 里——全绿即升级为项目回归资产。
+
+    用法：
+      trinitycode verify                    # 验证全部审计产物
+      trinitycode verify --file src/x.py    # 只验证一个文件的产物
+    """
+    from trinitycode.core.trinity.inventory import refresh as refresh_inventory
+    from trinitycode.core.trinity.verify import run_verify
+
+    refresh_inventory(project_path)
+
+    if file_ is not None and file_.is_absolute():
+        try:
+            file_ = file_.relative_to(project_path)
+        except ValueError:
+            pass
+    results = run_verify(project_path, str(file_) if file_ else None)
+    if not results:
+        click.echo("没有可验证的审计产物（账本审过的文件都没有产物测试文件）——先跑 trinitycode audit")
+        return
+
+    click.echo("修复验证（重跑审计产物测试——只跑不写）")
+    icons = {"fixed": "✓", "green": "✓", "partial": "◐", "red": "✗", "regress": "✗"}
+    counts = {"fixed": 0, "green": 0, "partial": 0, "red": 0, "regress": 0}
+    for r in results:
+        run = r["run"]
+        counts[r["category"]] += 1
+        click.echo(
+            f"  {icons[r['category']]} {r['product'].name}  ←  {r['rel_source']}"
+        )
+        tok_note = "（超时）" if run.get("timeout") else ""
+        click.echo(
+            f"      通过 {run['passed']:<4} 失败 {run['failed']:<4} —— {r['note']}{tok_note}"
+        )
+    click.echo(
+        f"\n验证完成: 修复确认 {counts['fixed']} / 保持绿 {counts['green']} / "
+        f"部分修复 {counts['partial']} / 仍红 {counts['red']} / 回归 {counts['regress']}"
+    )
+    if counts["fixed"] or counts["green"]:
+        click.echo("已确认的产物 = 回归资产——修复经真实测试验证，账本已记 verify 行")
+    if counts["red"] or counts["partial"]:
+        click.echo("下一步: 修完剩下的红测试再跑 trinitycode verify 确认")
+        sys.exit(1)
+    if counts["regress"]:
+        click.echo("下一步: 出现回归——检查修复是否改坏了别的行为")
+        sys.exit(1)
+
+
+@main.command()
 def commands() -> None:
     """列出所有可用命令（agent 发现用）。"""
     click.echo("TrinityCode v3.2 可用命令：")
     click.echo("")
+    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / 文件 / 模块 / 增量推进")
     click.echo("  check <project>          审计代码：找 bug + 写测试 + 修 bug")
+    click.echo("  verify <project>         修复验证闭环：重跑审计产物，红/绿分账确认修复")
     click.echo("  structure <project>     静态结构报告：上帝文件/复杂度热点（零 LLM）")
     click.echo("  report <project>         从 checkpoint 生成审计报告（修复清单）")
     click.echo("  status <project>         查审计进度（后台跑随时查）")
@@ -995,11 +1082,13 @@ def commands() -> None:
 
 
 @main.command()
-@click.argument("command_name", type=click.Choice(["check", "structure", "report", "status", "run", "init", "config", "detect", "presets", "attach", "inspect", "node", "nodes", "preset", "commands"]))
+@click.argument("command_name", type=click.Choice(["audit", "check", "verify", "structure", "report", "status", "run", "init", "config", "detect", "presets", "attach", "inspect", "node", "nodes", "preset", "commands"]))
 def help(command_name: str) -> None:
     """查看某命令的用法。"""
     help_texts = {
+        "audit": "范围化审计：trinitycode audit <project> [--diff] [--dry] [--file F] [--function N] [--module M] [--limit N]\n  --diff 只审未审变化 / 单函数快审 / 指定文件 / 模块批量 / 无参=账本驱动增量推进",
         "check": "审计代码：trinitycode check <project_path> [--depth quick|full] [--timeout SECONDS] [--max-tokens N] [--api-key KEY] [--json]\n  找 bug + 写暴露 bug 的测试 + 修 bug",
+        "verify": "修复验证闭环：trinitycode verify <project> [--file F]\n  重跑审计产物测试，红/绿分账：红转绿=修复确认，绿转红=回归",
         "structure": "结构报告：trinitycode structure <project_path>\n  上帝文件/复杂度热点（纯 AST，零 LLM）",
         "report": "审计报告：trinitycode report <project_path>\n  从 checkpoint 生成 agent 修复清单",
         "status": "查进度：trinitycode status <project_path>\n  后台跑的 check 随时查（每文件通过/失败/覆盖）",

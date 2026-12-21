@@ -149,8 +149,9 @@ def summarize(project_path: str | Path) -> dict[str, Any]:
         tokens_total += int(tk.get("prompt_tokens", 0)) + int(tk.get("completion_tokens", 0))
         tokens_reasoning += int(tk.get("reasoning_tokens", 0))
         calls += int(tk.get("calls", 0))
-        model = rec.get("model", "unknown")
-        by_model[model] = by_model.get(model, 0) + 1
+        model = rec.get("model")
+        if model:  # verify 行无模型——不污染模型分布
+            by_model[model] = by_model.get(model, 0) + 1
     return {
         "units_done": done,
         "units_error": error,

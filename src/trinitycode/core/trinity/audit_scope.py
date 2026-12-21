@@ -121,12 +121,22 @@ def iter_scope(
     file: Path | None,
     module: Path | None,
     function: str | None,
+    diff_files: set[str] | None = None,
 ) -> Iterator[tuple[FileInfo, list[dict[str, Any]], bool]]:
     """范围 → 逐文件产出 (FileInfo, 待审对象, skip_prefilter)。
 
     扫描失败 / 无待审对象的文件自然跳过（不产出）。
+    diff_files：--diff 模式——只处理这些相对路径的文件（基线 diff 检测到的
+    变化/新增文件）；配合账本对比取这些文件里的待审单元。
     """
     for p in collect_files(project_path, file, module):
+        if diff_files is not None:
+            try:
+                rel = "/".join(p.relative_to(project_path).parts)
+            except ValueError:
+                continue
+            if rel not in diff_files:
+                continue
         info = scan_file(str(p))
         if info is None:
             logger.warning("扫描失败（跳过）: %s", p)

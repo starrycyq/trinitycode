@@ -283,12 +283,13 @@ def _measure_coverage(
     if language == "python":
         cov_json = Path(project_root) / "coverage.json"
         try:
+            from trinitycode.core.trinity.local_executors import _sandboxed_env
             subprocess.run(
                 [sys.executable, "-m", "pytest", *run_files,
                  "--cov=" + module_path, "--cov-report=json", "--cov-branch",
                  "-q", "--tb=short", "--no-header"],
                 capture_output=True, text=True, timeout=120,
-                cwd=project_root,
+                cwd=project_root, env=_sandboxed_env(),
             )
         except subprocess.TimeoutExpired:
             return None, []
