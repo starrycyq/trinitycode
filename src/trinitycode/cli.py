@@ -842,6 +842,10 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
     from trinitycode.core.trinity.audit_flow.dispatch import audit_one
 
+    # 覆盖率基线（一次性——首次 audit 跑套件落盘，与 status 共用）
+    inv = _ensure_coverage_baseline(project_path, inv)
+    cov_before = inv.get("inventory", {}).get("coverage")  # 审计前快照——delta 对比点
+
     done_count = 0
     units_run = 0
     spent_total = 0  # 本轮累计 token（预算检查的依据）
@@ -919,6 +923,21 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
         if not getattr(report, "error", ""):
             clear_diff(project_path, {rel_path.replace("\\", "/")})
 
+    # 审计后覆盖率 delta——用户核心反馈诉求："每次审计后想看指标的改变"
+    if done_count and cov_before is not None:
+        from trinitycode.core.trinity.coverage import (
+            format_coverage_delta, run_suite_coverage,
+        )
+        from trinitycode.core.trinity.inventory import save_inventory
+        click.echo("覆盖率复测（审计后重跑套件——指标改变）...")
+        cov_after = run_suite_coverage(project_path)
+        delta = format_coverage_delta(cov_before, cov_after)
+        if delta:
+            click.echo(f"  {delta}")
+        if cov_after.get("total_pct") is not None:
+            inv["inventory"]["coverage"] = cov_after
+            save_inventory(project_path, inv["inventory"])
+
     if budget_stopped:
         click.echo(f"\n预算停止: {done_count} 个单元落账本——trinitycode status 查看进度")
     else:
@@ -954,6 +973,28 @@ def report(project_path: Path) -> None:
     click.echo(f"审计报告: {path}")
 
 
+def _ensure_coverage_baseline(project_path: Path, inv: dict) -> dict:
+    """覆盖率基线（一次性）——初始化没有 coverage 字段时跑一次套件落盘。
+
+    用户旅程：初始化只跑一次套件（几分钟），后面基于基线数值做增量对比。
+    inv：refresh 返回的包装 dict（coverage 在 inv["inventory"] 里）。
+    """
+    inventory = inv.get("inventory") or {}
+    if inventory.get("coverage") is not None:
+        return inv
+    from trinitycode.core.trinity.coverage import run_suite_coverage
+    from trinitycode.core.trinity.inventory import save_inventory
+    click.echo("覆盖率基线: 首次运行项目常规套件（一次性，几分钟）...")
+    cov = run_suite_coverage(project_path)
+    inventory["coverage"] = cov
+    save_inventory(project_path, inventory)
+    if cov.get("total_pct") is not None:
+        click.echo(f"  覆盖率基线: {cov['total_pct']:.1f}%（{cov.get('files_measured', 0)} 文件被测）")
+    else:
+        click.echo(f"  覆盖率基线不可用: {cov.get('error')}")
+    return inv
+
+
 @main.command()
 @click.argument("project_path", type=click.Path(exists=True, path_type=Path))
 def status(project_path: Path) -> None:
@@ -981,6 +1022,9 @@ def status(project_path: Path) -> None:
         click.echo(f"基线初始化: {s['total_files']} 文件 / {s['total_units']} 单元")
     elif inv.get("changed") or inv.get("added") or inv.get("removed"):
         click.echo(f"基线更新: 新增 {inv['added']} / 变更 {inv['changed']} / 移除 {inv['removed']}")
+
+    # 覆盖率基线（一次性——首次 status 跑套件落盘，之后增量对比）
+    inv = _ensure_coverage_baseline(project_path, inv)
 
     ledger = load_ledger(project_path)
 
@@ -1049,6 +1093,35 @@ def status(project_path: Path) -> None:
             click.echo(
                 f"  已有测试覆盖: {covered_files} 个文件 / {covered_units} 个单元"
                 f"（项目常规套件——审计时的参照系）"
+            )
+            # 清单视图：已测/未测具体文件（数据现成——用户要看明细）
+            tested = sorted(
+                f"{rel}（{existing[rel]} 测试）"
+                for rel in existing
+                if rel in {f.get("rel_path", "").replace("\\", "/") for f in
+                          (inv.get("inventory", {}).get("files") or [])}
+            )
+            untested = sorted(
+                f.get("rel_path", "").replace("\\", "/")
+                for f in inv.get("inventory", {}).get("files", [])
+                if f.get("rel_path", "").replace("\\", "/") not in existing
+            )
+            click.echo(f"  已测文件（{len(tested)}）:")
+            for t in tested[:10]:
+                click.echo(f"    ✓ {t}")
+            if len(tested) > 10:
+                click.echo(f"    … 等 {len(tested)} 个")
+            click.echo(f"  未测文件（{len(untested)}）:")
+            for u in untested[:10]:
+                click.echo(f"    ✗ {u}")
+            if len(untested) > 10:
+                click.echo(f"    … 等 {len(untested)} 个")
+        # 覆盖率基线（初始化跑一次——审计前后指标改变的参照点）
+        cov = inv.get("inventory", {}).get("coverage") or {}
+        if cov.get("total_pct") is not None:
+            click.echo(
+                f"  覆盖率基线: {cov['total_pct']:.1f}%"
+                f"（{cov.get('files_measured', 0)} 文件被测）"
             )
         if findings:
             click.echo(f"  发现 bug: {findings}（红测试在产物文件——修完转绿；产物进不进你的测试套件由你决定）")
