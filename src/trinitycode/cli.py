@@ -698,6 +698,7 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--dry", "dry_", is_flag=True, help="只解析范围显示将审什么，零 LLM 调用（不烧 token）")
 @click.option("--limit", type=int, default=0, help="最多推进 N 个单元（0=不限——推进到清空待审）")
 @click.option("--budget", "budget_", type=int, default=0, help="token 预算上限（本轮已花费达到即停止推进；0=不限）")
+@click.option("--skip-covered", "skip_covered_", is_flag=True, help="跳过套件已覆盖文件的待审单元（视作套件已审——注意：套件通过≠无 bug，settings.py 30 测试仍被抓出 4 个真 bug）")
 @click.option("--api-key", "-k", type=str, help="API Key")
 @click.option("--api-url", type=str, help="接口地址（OpenAI 兼容格式）")
 @click.option("--model", type=str, help="模型名")
@@ -705,7 +706,8 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--thinking-budget", type=int, default=8000, help="推理预算（0=不限制/关思考）")
 @click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度")
 def audit(project_path: Path, file_: Path | None, function_: str | None, module: Path | None,
-          diff_: bool, chain_: bool, dry_: bool, limit: int, budget_: int, api_key: str, api_url: str, model: str,
+          diff_: bool, chain_: bool, dry_: bool, limit: int, budget_: int, skip_covered_: bool,
+          api_key: str, api_url: str, model: str,
           max_tokens: int, thinking_budget: int, intensity: str) -> None:
     """范围化审计：diff 快审 / 单函数 / 链路审查 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
 
@@ -723,6 +725,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
       trinitycode audit --module src/core        # 模块批量
       trinitycode audit --limit 5                # 只推进 5 个单元（预算节奏控制）
       trinitycode audit --budget 50000          # token 预算上限——达到即停（预算有限）
+      trinitycode audit --skip-covered          # 跳过套件已覆盖文件（视作套件已审——注意套件通过≠无 bug）
     """
     import asyncio
     import os
@@ -791,6 +794,15 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
             function_: {c["name"]: c["source"] for c in chain["callees"]}
         }
     scope = list(iter_scope(project_path, file_, module, function_, diff_set))
+    # --skip-covered：跳过套件已覆盖文件的待审单元（用户选择——套件已审的
+    # 不重复审；注意套件通过≠无 bug，settings.py 30 测试仍被抓出 4 个真 bug）
+    if skip_covered_:
+        existing = inv.get("inventory", {}).get("existing_tests") or {}
+        scope = [
+            (info, pending, done, skip_pref)
+            for info, pending, done, skip_pref in scope
+            if "/".join(Path(info.path).relative_to(project_path).parts) not in existing
+        ]
     total_units = sum(len(pending) for _, pending, _, _ in scope)
     if not scope:
         click.echo("没有待审单元（账本已覆盖该范围，或范围无代码对象）——用 trinitycode status 查看进度")
@@ -1258,7 +1270,7 @@ def commands() -> None:
     """列出所有可用命令（agent 发现用）。"""
     click.echo("TrinityCode v3.2 可用命令：")
     click.echo("")
-    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进 / --budget 预算")
+    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进 / --budget 预算 / --skip-covered 跳已覆盖")
     click.echo("  check <project>          审计代码：找 bug + 写测试 + 修 bug")
     click.echo("  verify <project>         修复验证闭环：重跑审计产物，红/绿分账确认修复")
     click.echo("  structure <project>     静态结构报告：上帝文件/复杂度热点（零 LLM）")
@@ -1284,7 +1296,7 @@ def commands() -> None:
 def help(command_name: str) -> None:
     """查看某命令的用法。"""
     help_texts = {
-        "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N] [--budget T]\n  --diff 只审未审变化 / --chain 链路审查 / 单函数快审 / 文件 / 模块批量 /\n  无参=账本驱动增量推进；--budget token 预算上限（达到即停）",
+        "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N] [--budget T] [--skip-covered]\n  --diff 只审未审变化 / --chain 链路审查 / 单函数快审 / 文件 / 模块批量 /\n  无参=账本驱动增量推进；--budget token 预算上限；--skip-covered 跳过套件已覆盖文件",
         "check": "审计代码：trinitycode check <project_path> [--depth quick|full] [--timeout SECONDS] [--max-tokens N] [--api-key KEY] [--json]\n  找 bug + 写暴露 bug 的测试 + 修 bug",
         "verify": "修复验证闭环：trinitycode verify <project> [--file F]\n  重跑审计产物测试，红/绿分账：红转绿=修复确认，绿转红=回归",
         "structure": "结构报告：trinitycode structure <project_path>\n  上帝文件/复杂度热点（纯 AST，零 LLM）",

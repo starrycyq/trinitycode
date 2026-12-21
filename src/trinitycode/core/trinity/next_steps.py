@@ -63,9 +63,12 @@ def suggest_next_steps(
         )
         top = ranked[:3]
         top_str = ", ".join(f"{rel}（{n} 单元）" for rel, n in top)
+        uncovered_n = sum(n for rel, n in pending_by_file.items() if rel not in covered)
+        covered_n = sum(n for rel, n in pending_by_file.items() if rel in covered)
         suggestions.append(
-            f"下一步: audit 增量推进 {sum(pending_by_file.values())} 个待审单元——"
-            f"建议先审: {top_str}"
+            f"下一步: audit 增量推进 {sum(pending_by_file.values())} 个待审单元"
+            f"（{uncovered_n} 未覆盖高优先 / {covered_n} 套件已覆盖——"
+            f"--skip-covered 可跳过后者）——建议先审: {top_str}"
         )
 
     if diff_pending_files and not stale_files:
