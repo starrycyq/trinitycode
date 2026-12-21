@@ -110,7 +110,10 @@ class PresetManager:
             presets_dir: Directory containing preset files (default: config/presets)
         """
         self.presets_dir = presets_dir or Path("config/presets")
-        self.presets = PRESETS.copy()
+        # 深拷贝——浅拷贝会使内层 dict 与模块级 PRESETS 共享，调用方修改会污染全局
+        import copy
+
+        self.presets = copy.deepcopy(PRESETS)
         self._load_custom_presets()
 
     def _load_custom_presets(self) -> None:
@@ -118,10 +121,14 @@ class PresetManager:
         if not self.presets_dir.exists():
             return
 
+        try:
+            import yaml  # noqa: F401
+        except ImportError:
+            logger.warning("PyYAML 未安装——自定义预设不可用（内置预设不受影响）")
+            return
+
         for preset_file in self.presets_dir.glob("*.yaml"):
             try:
-                import yaml
-
                 content = SecureFileOperations.safe_read(preset_file)
                 preset_config = yaml.safe_load(content)
 
@@ -139,7 +146,11 @@ class PresetManager:
         Returns:
             Preset configuration or None if not found
         """
-        return self.presets.get(name)
+        # 返回副本——直接返回引用会被调用方修改而污染 self.presets
+        import copy
+
+        preset = self.presets.get(name)
+        return copy.deepcopy(preset) if preset is not None else None
 
     def list_presets(self) -> dict[str, dict[str, Any]]:
         """List all available presets.
@@ -147,7 +158,10 @@ class PresetManager:
         Returns:
             Dictionary of preset configurations
         """
-        return self.presets.copy()
+        # 深拷贝——浅拷贝内层 dict 仍与 self.presets 共享
+        import copy
+
+        return copy.deepcopy(self.presets)
 
     def get_preset_names(self) -> list[str]:
         """Get list of preset names.
@@ -219,7 +233,7 @@ class PresetManager:
             True if preset was saved successfully
         """
         try:
-            import yaml
+            import yaml  # noqa: F401
 
             self.presets_dir.mkdir(parents=True, exist_ok=True)
             preset_file = self.presets_dir / f"{name}.yaml"
@@ -228,7 +242,10 @@ class PresetManager:
 
             self.presets[name] = config
             return True
-        except (OSError, yaml.YAMLError, PermissionError):
+        except ImportError:
+            logger.warning("PyYAML 未安装——预设保存不可用")
+            return False
+        except (OSError, ValueError, PermissionError):
             return False
 
     def delete_preset(self, name: str) -> bool:

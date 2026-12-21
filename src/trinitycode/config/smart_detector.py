@@ -109,7 +109,7 @@ class SmartDetector:
             classes = 0
 
             for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     functions += 1
                 elif isinstance(node, ast.ClassDef):
                     classes += 1
@@ -198,8 +198,11 @@ class SmartDetector:
                 # Windows 10/11 both have kernel version 10
                 # Check build number to differentiate
                 build = platform.version().split(".")[-1]
-                if int(build) >= 22000:
-                    os_version = "11"
+                try:
+                    if int(build) >= 22000:
+                        os_version = "11"
+                except ValueError:
+                    pass  # build 号非数字（如 "10.0" 或带后缀）——保留 release 结果
             os_name = f"Windows {os_version}"
         else:
             os_version = platform.version()
@@ -217,7 +220,9 @@ class SmartDetector:
                 gpu_count = torch.cuda.device_count()
                 gpu_names = [torch.cuda.get_device_name(i) for i in range(gpu_count)]
                 gpu_info = f"CUDA ({gpu_count} GPU): {', '.join(gpu_names)}"
-        except ImportError:
+        except (ImportError, OSError, RuntimeError, ValueError):
+            # GPU 探测属 best-effort——torch 装了但 CUDA 初始化失败（驱动/依赖冲突）
+            # 不应使整个 detect_system_resources 崩溃
             pass
 
         # Method 2: Check GPUtil
@@ -229,7 +234,8 @@ class SmartDetector:
                 if gpus:
                     gpu_available = True
                     gpu_info = f"GPU ({len(gpus)}): {', '.join(gpu.name for gpu in gpus)}"
-            except ImportError:
+            except (ImportError, OSError, ValueError, RuntimeError):
+                # NVML/驱动问题会抛非 ImportError 异常——同样不应崩溃
                 pass
 
         # Method 3: Check nvidia-smi (Windows)
@@ -247,8 +253,8 @@ class SmartDetector:
                     gpu_names = [line.strip() for line in result.stdout.strip().split("\n")]
                     gpu_available = True
                     gpu_info = f"GPU ({len(gpu_names)}): {', '.join(gpu_names)}"
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                # GPU 探测失败属预期情况（无 GPU 或命令不可用），静默跳过
+            except (FileNotFoundError, subprocess.TimeoutExpired, PermissionError, OSError):
+                # GPU 探测失败属预期情况，静默跳过
                 pass
 
         # Method 4: Check wmic (Windows GPU detection)
@@ -268,7 +274,7 @@ class SmartDetector:
                     if gpu_names:
                         gpu_available = True
                         gpu_info = f"GPU ({len(gpu_names)}): {', '.join(gpu_names)}"
-            except (FileNotFoundError, subprocess.TimeoutExpired):
+            except (FileNotFoundError, subprocess.TimeoutExpired, PermissionError, OSError):
                 # GPU 探测失败属预期情况，静默跳过
                 pass
 
@@ -277,7 +283,7 @@ class SmartDetector:
             "os_version": os_version,
             "python_version": platform.python_version(),
             "cpu_count": cpu_count,
-            "memory_gb": round(memory_gb, 2),
+            "memory_gb": round(memory_gb, 2) if memory_gb is not None else None,
             "gpu_available": gpu_available,
             "gpu_info": gpu_info,
         }

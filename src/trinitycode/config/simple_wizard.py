@@ -200,15 +200,21 @@ class SimpleConfigWizard:
         self.config_dir.mkdir(parents=True, exist_ok=True)
 
         # Save to config.json (通过 SecureFileOperations 安全写入)
+        # llm_provider 已弃用——config 里只有 api_url/api_key/model/project_path/test_mode
         config_data = {
-            "llm_provider": config["llm_provider"],
-            "test_mode": config["test_mode"],
-            "project_path": config["project_path"],
+            "api_url": config.get("api_url", ""),
+            "api_key": config.get("api_key", ""),
+            "model": config.get("model", ""),
+            "test_mode": config.get("test_mode", ""),
+            "project_path": config.get("project_path", ""),
         }
 
         SecureFileOperations.safe_write_json(self.config_file, config_data)
 
         print(f"\n✓ 配置已保存到: {self.config_file}")
+
+        # 同时保存 .env（API 凭据）——之前 _save_env_file 从未被调用，凭据丢失
+        self._save_env_file(config)
 
     def _save_env_file(self, config: dict[str, str]) -> None:
         """Save configuration to .env file.
@@ -318,11 +324,11 @@ class SimpleConfigWizard:
         print("配置完成！")
         print("=" * 60)
         print("\n现在可以开始生成测试了：")
-        print(f"\n  测试项目: {config['project_path']}")
-        print(f"  测试模式: {config['test_mode']}")
-        print(f"  LLM提供商: {config['llm_provider']}")
+        print(f"\n  测试项目: {config.get('project_path', '（未设置）')}")
+        print(f"  测试模式: {config.get('test_mode', '（未设置）')}")
+        print(f"  API 地址: {config.get('api_url', '（未设置）')}")
         print("\n运行以下命令开始测试：")
-        print(f"  python -m trinitycode generate {config['project_path']}")
+        print(f"  python -m trinitycode generate {config.get('project_path', '')}")
         print("\n或者使用预设：")
         print(
             f"  python -m trinitycode generate {config['project_path']} "

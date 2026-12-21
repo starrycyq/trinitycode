@@ -59,6 +59,44 @@
 
 17 项单元测试（`tests/test_bug_fixes.py`）：竞态/越界重置/空 module/非法 name/asyncio 导入/None 安全/exec_result 不覆盖
 
+### 子智能体审查修复（2026-12-21，零 LLM 调用审查）
+
+用户指示：已发现问题用子智能体直接读源码审查，不烧外部 token。四个并行子智能体审查 CI 有发现的文件（structure_report/simple_wizard/smart_detector/wizard+presets），产出 40+ 条分析，修复真 bug：
+
+**simple_wizard.py（20 条分析，修复 3 类高危）**
+- `_save_config` 访问 `config["llm_provider"]` KeyError 崩溃（run 从未设置该键）→ config_data 改存 api_url/api_key/model/test_mode/project_path
+- `_save_env_file` 从未被调用——API 凭据丢失 → `_save_config` 内补调
+- `_show_next_steps` 同样 KeyError → 改用 get + 实际字段
+
+**smart_detector.py（6 条分析，修复 4 类）**
+- `round(memory_gb, 2)` 当 psutil 缺失时 `round(None)` TypeError 崩溃整个 detect_all → None 条件判断
+- `ast.FunctionDef` 漏 `ast.AsyncFunctionDef`——async def 函数系统性漏计 → 双类型判断
+- torch/GPUtil 只捕获 ImportError——CUDA 初始化失败抛 OSError/RuntimeError 时整个探测崩溃 → 扩大捕获范围（GPU 探测属 best-effort）
+- `int(build)` Windows build 号非数字（"10.0"）ValueError → try/except 包裹
+- nvidia-smi/wmic subprocess 只捕 FileNotFoundError/TimeoutExpired → 加 PermissionError/OSError
+
+**wizard.py（7 条分析，修复 2 类）**
+- `config["llm_provider"]` 同源 KeyError → config_data 改存 api_url/model/use_case/output_format
+- return 后残留引用未定义 `provider_names` 的死代码（重构残留）→ 删除
+
+**presets.py（5 条分析，修复 3 类）**
+- 浅拷贝共享内层 dict——调用方修改污染全局 PRESETS → deepcopy（初始化/get_preset/list_presets 三处）
+- `import yaml` 在 try 内但 except 引用 `yaml.YAMLError`——未装 PyYAML 时 NameError → 先行导入检查
+- save_preset 同源问题 → ImportError 单独捕获
+
+**structure_report.py（9 条分析，修复 7 类）**
+- 大文件（>50KB）被 scan_file 返回 None 静默跳过——**典型上帝文件漏报**（错误行为当正确行为）→ 退化统计：行数直接读、标记 oversize
+- 路径排除检查绝对路径全部 parts——项目检出在 env/dist 目录下时**整个项目被排除**（空报告）→ `_excluded_under_root` 用 relative_to 只判断根下目录
+- `text.count("\n") + 1` 行数 off-by-one——以换行结尾的文件多算 1 行、空文件算 1 行 → `len(text.splitlines())`
+- 测试排除漏 Go `_test.go`/JUnit `FooTest.java`/Jest `.spec.js`——测试代码计入上帝文件判定 → 按语言惯例补全
+- `test_` 前缀对所有语言生效——Rust 合法 `test_utils.rs` 误排除 → 仅 Python
+- 扩展名大小写敏感（.PY 拒绝）与 scan_file 的 lower() 不一致 → lower() 归一
+- 扩展名缺 .jsx/.tsx → 补上（与 scan_file 能力对齐）
+- 不校验 root.exists()——错误路径产出"一切正常"空报告 → 显式 warning + error 字段
+- 渲染两处：截断行列数不匹配、空态文案与数据范围不符
+
+11 项验证测试（tests/test_bug_fixes_review.py）全部通过；全套 143 项全绿。
+
 ### 增量落盘 + 对象级续跑（2026-12-20，根因修复）
 
 用户反馈："跑了 10 多次结果都丢了""明明有些审过了却从头来"。根因：engine.py 的 `merge_and_rerun`（写测试文件）只在**整个文件所有对象审完后**才调——超时/崩溃时，已审对象的成果只在内存 `obj_codes` 里，**不落盘**。checkpoint 同理——文件级粒度，超时文件重审从头来。

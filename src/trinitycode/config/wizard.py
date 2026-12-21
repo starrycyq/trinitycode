@@ -83,15 +83,6 @@ class ConfigWizard:
             model = input("模型名: ").strip()
 
         return {"api_url": api_url, "api_key": api_key, "model": model}
-        print(f"\n请输入 {provider_names[provider]} API 密钥：")
-        print("(提示：密钥将被安全保存到本地配置文件中)")
-
-        while True:
-            api_key = input("API 密钥: ").strip()
-            if api_key:
-                return api_key
-            else:
-                print("API 密钥不能为空，请重新输入")
 
     def _select_use_case(self) -> str:
         """Select use case.
@@ -163,17 +154,17 @@ class ConfigWizard:
         self.config_dir.mkdir(parents=True, exist_ok=True)
 
         # Save to config.json (without API keys, 通过 SecureFileOperations 安全写入)
+        # llm_provider 已弃用——存 api_url/model（api_key 走 .env 不入 json）
         config_data = {
-            "llm_provider": config["llm_provider"],
-            "use_case": config["use_case"],
-            "output_format": config["output_format"],
+            "api_url": config.get("api_url", ""),
+            "model": config.get("model", ""),
+            "use_case": config.get("use_case", ""),
+            "output_format": config.get("output_format", ""),
         }
 
         # Note: API keys are NOT saved to config file for security
         # Users should set environment variables:
-        # - TRINITYCODE_DEEPSEEK_API_KEY for DeepSeek
-        # - TRINITYCODE_OPENAI_API_KEY for OpenAI
-        # - GLM5_API_KEY for GLM5
+        # - TRINITYCODE_API_KEY（统一入口，实际保存在 .env 里）
 
         SecureFileOperations.safe_write_json(self.config_file, config_data)
 

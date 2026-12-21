@@ -31,28 +31,52 @@ _EXCLUDED_PARTS = {"tests", "test", "vendor", "vendored", "third_party",
                    "__pycache__", ".temp", ".trinitycode", "node_modules",
                    ".venv", "venv", "env"}
 _EXCLUDED_NAMES = {"conftest.py", "setup.py", "setup.cfg", "tox.ini"}
-_CODE_EXTENSIONS = (".py", ".js", ".ts", ".rs", ".go", ".java", ".zig")
+_CODE_EXTENSIONS = (".py", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".java", ".zig")
 # 本工具生成的测试产物（防递归）
+
+_SUFFIX_LANG = {".py": "python", ".js": "javascript", ".jsx": "javascript",
+                ".ts": "typescript", ".tsx": "typescript", ".rs": "rust",
+                ".go": "go", ".java": "java", ".zig": "zig"}
+
+
+def _lang_from_suffix(suffix: str) -> str:
+    return _SUFFIX_LANG.get(suffix, "unknown")
 
 
 def _is_code_file(p: Path) -> bool:
-    if p.suffix not in _CODE_EXTENSIONS:
+    if p.suffix.lower() not in _CODE_EXTENSIONS:
         return False
     if p.name in _EXCLUDED_NAMES:
         return False
-    if any(part in _EXCLUDED_PARTS for part in p.parts):
-        return False
     if p.name.endswith(("_audit_test.go", "_audit_test.zig", "AuditTest.java",
-                        ".test.js", ".test.ts", "_test.py")):
+                        ".test.js", ".test.ts", ".spec.js", ".spec.ts",
+                        "Test.java", "_test.py", "_test.go", "_test.zig", "_test.rs")):
         return False
-    if p.name.startswith("test_"):
+    if p.name.startswith("test_") and p.suffix.lower() == ".py":
         return False
     return True
+
+def _excluded_under_root(p: Path, root: Path) -> bool:
+    """只排除项目根以下的排除目录——用 relative_to 判断，
+    项目检出在 env/dist 等目录之下时祖先目录不再误命中。"""
+    try:
+        rel_parts = p.relative_to(root).parts
+    except ValueError:
+        return True  # 根之外的文件不属扫描范围
+    return any(part in _EXCLUDED_PARTS for part in rel_parts[:-1])  # 文件名本身不算目录
 
 
 def scan_structure(project_path: str | Path) -> dict[str, Any]:
     """扫描项目结构——纯 AST，返回结构化结果（不含 LLM）。"""
     root = Path(project_path)
+    if not root.exists():
+        logger.warning("扫描路径不存在: %s", root)
+        return {
+            "project": str(root), "total_files": 0, "total_functions": 0,
+            "total_classes": 0, "languages": {}, "god_files": [],
+            "hot_functions_all": [], "god_function_threshold": GOD_FUNC_COMPLEXITY,
+            "error": f"路径不存在: {root}",
+        }
     file_stats: list[dict[str, Any]] = []
     languages: dict[str, int] = {}
     total_funcs = 0
@@ -61,14 +85,31 @@ def scan_structure(project_path: str | Path) -> dict[str, Any]:
     for p in sorted(root.rglob("*")):
         if not p.is_file() or not _is_code_file(p):
             continue
+        if _excluded_under_root(p, root):
+            continue
         info = scan_file(str(p))
         if info is None:
+            # scan_file 对超 MAX_FILE_SIZE 的文件返回 None——大文件正是典型上帝文件，
+            # 静默跳过会让上帝文件漏报。退化统计：行数直接读、函数/类数记为 0（未知）
+            try:
+                text = p.read_text(encoding="utf-8", errors="ignore")
+                lines = len(text.splitlines())
+            except OSError:
+                lines = 0
+            file_stats.append({
+                "path": str(p),
+                "rel": str(p.relative_to(root)).replace("\\", "/"),
+                "language": _lang_from_suffix(p.suffix.lower()),
+                "lines": lines, "functions": 0, "classes": 0,
+                "max_complexity": 0, "avg_complexity": 0,
+                "hot_functions": [], "oversize": True,
+            })
             continue
         try:
             text = p.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             text = ""
-        lines = text.count("\n") + 1
+        lines = len(text.splitlines())
         func_count = len(info.functions)
         class_count = len(info.classes)
         complexities = [f.get("complexity") or 0 for f in info.functions]
@@ -168,14 +209,14 @@ def render_structure_report(result: dict[str, Any]) -> str:
     out.append(f"## 上帝函数（复杂度 >{GOD_FUNC_COMPLEXITY}，共 {len(all_hot)} 个）")
     out.append("")
     if not all_hot:
-        out.append("上帝文件里没有超过复杂度阈值的函数。")
+        out.append("全部代码里没有超过复杂度阈值的函数。")
     else:
         out.append("| 文件 | 函数 | 行号 | 复杂度 |")
         out.append("|------|------|------|--------|")
         for item in all_hot[:30]:
             out.append(f"| `{item['rel']}` | {item['name']} | {item['line']} | {item['complexity']} |")
         if len(all_hot) > 30:
-            out.append(f"| … 另有 {len(all_hot) - 30} 个 | | | | |")
+            out.append(f"| … 另有 {len(all_hot) - 30} 个 | | | |")
         out.append("")
         out.append("**建议**：复杂度高的函数按分支拆分（提取子函数），或用策略模式/多态简化分支。")
         out.append("")
