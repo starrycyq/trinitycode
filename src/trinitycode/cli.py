@@ -721,10 +721,20 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
     from trinitycode.core.trinity.audit_scope import iter_scope
     from trinitycode.core.trinity.ledger import append_record, object_hash, unit_id
+    from trinitycode.core.trinity.inventory import refresh as refresh_inventory
     from trinitycode.tui.app import _CurlLLMAdapter
 
     from dotenv import load_dotenv
     load_dotenv()
+
+    # 基线自动建立/更新（幂等、秒级、零 LLM）——工具记忆的"现状表"
+    inv = refresh_inventory(project_path)
+    if inv.get("first_time"):
+        s = inv["inventory"]["stats"]
+        click.echo(f"基线初始化: {s['total_files']} 文件 / {s['total_units']} 单元"
+                   f" / {s['total_lines']:,} 行（语言: {', '.join(f'{k} {v}' for k, v in list(s['languages'].items())[:4])}）")
+    elif inv.get("changed") or inv.get("added") or inv.get("removed"):
+        click.echo(f"基线更新: 新增 {inv['added']} / 变更 {inv['changed']} / 移除 {inv['removed']}")
 
     if not api_key:
         api_key = (
@@ -870,7 +880,16 @@ def status(project_path: Path) -> None:
         unit_status,
     )
     from trinitycode.core.trinity.audit_scope import collect_files
+    from trinitycode.core.trinity.inventory import refresh as refresh_inventory
     from trinitycode.core.trinity.test_dispatcher import scan_file
+
+    # 基线自动更新（幂等、秒级）——status 永远反映项目当前真实形态
+    inv = refresh_inventory(project_path)
+    if inv.get("first_time"):
+        s = inv["inventory"]["stats"]
+        click.echo(f"基线初始化: {s['total_files']} 文件 / {s['total_units']} 单元")
+    elif inv.get("changed") or inv.get("added") or inv.get("removed"):
+        click.echo(f"基线更新: 新增 {inv['added']} / 变更 {inv['changed']} / 移除 {inv['removed']}")
 
     ledger = load_ledger(project_path)
 

@@ -1,0 +1,295 @@
+# -*- coding: utf-8 -*-
+"""项目基线（inventory）——工具记忆的"现状表"。
+
+概念（2026-12-21，产品形态的关键补全）：
+本工具是持续伴侣，不是一次性扫码器。用户用工具的第一天，任何命令都会自动完成
+初始化——全量体检建立基线：语言归属 → 单元化 → 复杂度 → hash → 静态分布表。
+之后每次使用自动 diff 更新（秒级、幂等）：新增文件补入、删除文件移除、
+变化文件标 stale。**基线对比即项目级 diff——不依赖 git**。
+
+双表模型：
+- inventory（本模块）：项目长什么样——现状·形态
+- ledger（ledger.py）：审计做了什么——动作·历史
+任何审查需求 = 两表上的查询；status = 两表对比视图。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from trinitycode.core.trinity.test_dispatcher import scan_file
+
+logger = logging.getLogger(__name__)
+
+INVENTORY_FILE = ".trinitycode/inventory.json"
+_IGNORED_DIRS = {
+    ".git", "__pycache__", ".temp", ".trinitycode", "node_modules",
+    ".venv", "venv", "env", "build", "dist", ".pytest_cache", ".ruff_cache",
+    "temp_test_dir", "tests", "test",
+}
+_CODE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".java", ".zig"}
+_SUFFIX_LANG = {".py": "python", ".js": "javascript", ".jsx": "javascript",
+                ".ts": "typescript", ".tsx": "typescript", ".rs": "rust",
+                ".go": "go", ".java": "java", ".zig": "zig"}
+
+
+def inventory_path(project_path: str | Path) -> Path:
+    return Path(project_path) / INVENTORY_FILE
+
+
+def file_hash(path: Path) -> str:
+    """整文件 hash——基线 diff 的最小比较单位。"""
+    try:
+        return hashlib.md5(path.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+def _lang_of(p: Path) -> str:
+    return _SUFFIX_LANG.get(p.suffix.lower(), "unknown")
+
+
+def build_inventory(project_path: str | Path) -> dict[str, Any]:
+    """全量体检——建立基线（语言归属 → 单元化 → 复杂度 → hash → 静态分布）。
+
+    秒级、零 LLM 调用。超大文件（scan_file 返回 None）退化统计：
+    行数直读、单元记空——大文件恰是典型上帝文件，不静默丢弃。
+    """
+    root = Path(project_path)
+    files: list[dict[str, Any]] = []
+    languages: dict[str, int] = {}
+
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        try:
+            rel_parts = p.relative_to(root).parts
+        except ValueError:
+            continue
+        if any(part in _IGNORED_DIRS for part in rel_parts[:-1]):
+            continue
+        if p.suffix.lower() not in _CODE_EXTENSIONS:
+            continue
+        rel = "/".join(rel_parts)
+        fh = file_hash(p)
+        info = scan_file(str(p))
+        if info is not None:
+            units = []
+            for f in info.functions or []:
+                units.append({
+                    "name": f.get("name", ""), "kind": "function",
+                    "complexity": f.get("complexity") or 0,
+                    "is_async": bool(f.get("is_async")),
+                })
+            for c in info.classes or []:
+                methods = c.get("methods") or []
+                units.append({
+                    "name": c.get("name", ""), "kind": "class",
+                    "complexity": 0,  # 类单元复杂度待引擎评估（methods 是名字列表）
+                    "methods": len(methods),
+                })
+            lang = info.language or _lang_of(p)
+            lines = len(p.read_text(encoding="utf-8", errors="ignore").splitlines())
+            files.append({
+                "rel_path": rel, "language": lang, "file_hash": fh,
+                "lines": lines, "units": units, "oversize": False,
+            })
+        else:
+            # 超大文件——退化统计（不丢出基线）
+            lines = 0
+            try:
+                lines = len(p.read_text(encoding="utf-8", errors="ignore").splitlines())
+            except OSError:
+                pass
+            files.append({
+                "rel_path": rel, "language": _lang_of(p), "file_hash": fh,
+                "lines": lines, "units": [], "oversize": True,
+            })
+        languages[files[-1]["language"]] = languages.get(files[-1]["language"], 0) + 1
+
+    # 静态分布表——体检报告摘要（上帝文件/热点函数/语言分布）
+    units_total = sum(len(f["units"]) for f in files)
+    total_lines = sum(f["lines"] for f in files)
+    god_files = [
+        {"rel_path": f["rel_path"], "lines": f["lines"], "units": len(f["units"])}
+        for f in files if f["lines"] > 500 or len(f["units"]) > 30
+    ]
+    hot_functions = []
+    for f in files:
+        for u in f["units"]:
+            if u.get("complexity", 0) > 15:
+                hot_functions.append(
+                    {"rel_path": f["rel_path"], "name": u["name"], "complexity": u["complexity"]}
+                )
+    hot_functions.sort(key=lambda x: -x["complexity"])
+
+    return {
+        "version": 1,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "files": files,
+        "stats": {
+            "total_files": len(files),
+            "total_units": units_total,
+            "total_lines": total_lines,
+            "languages": dict(sorted(languages.items(), key=lambda kv: -kv[1])),
+            "god_files": god_files,
+            "hot_functions": hot_functions[:30],
+        },
+    }
+
+
+def load_inventory(project_path: str | Path) -> dict[str, Any] | None:
+    path = inventory_path(project_path)
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def save_inventory(project_path: str | Path, inv: dict[str, Any]) -> Path:
+    path = inventory_path(project_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 原子写——基线损坏 = 重建，但不留半截文件
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(inv, ensure_ascii=False, indent=1), encoding="utf-8")
+    import os
+    os.replace(str(tmp), str(path))
+    return path
+
+
+def refresh(project_path: str | Path) -> dict[str, Any]:
+    """每次命令入口自动调用——基线不存在则建立，存在则 diff 更新。
+
+    幂等、秒级、零 LLM。返回值：
+        {changed: 变化文件数, added: 新增, removed: 移除, inventory: 基线}
+    项目适应的核心：新增/删除/修改的文件自动反映进基线。
+    """
+    root = Path(project_path)
+    old = load_inventory(root)
+    if old is None:
+        inv = build_inventory(root)
+        save_inventory(root, inv)
+        return {"changed": inv["stats"]["total_files"], "added": inv["stats"]["total_files"],
+                "removed": 0, "inventory": inv, "first_time": True}
+
+    # diff 更新——逐文件 hash 对比，只重扫变化的
+    old_by_rel = {f["rel_path"]: f for f in old.get("files", [])}
+    new_hashes: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        if not p.is_file():
+            continue
+        try:
+            rel_parts = p.relative_to(root).parts
+        except ValueError:
+            continue
+        if any(part in _IGNORED_DIRS for part in rel_parts[:-1]):
+            continue
+        if p.suffix.lower() not in _CODE_EXTENSIONS:
+            continue
+        new_hashes["/".join(rel_parts)] = file_hash(p)
+
+    added = removed = changed = 0
+    files = list(old.get("files", []))
+    for rel, fh in new_hashes.items():
+        prev = old_by_rel.get(rel)
+        if prev is None:
+            added += 1
+            # 新文件——全量体检单个文件
+            info = scan_file(str(root / rel))
+            units = []
+            lang = _lang_of(root / rel)
+            if info is not None:
+                lang = info.language or lang
+                units = [
+                    {"name": f.get("name", ""), "kind": "function",
+                     "complexity": f.get("complexity") or 0,
+                     "is_async": bool(f.get("is_async"))}
+                    for f in (info.functions or [])
+                ] + [
+                    {"name": c.get("name", ""), "kind": "class",
+                     "complexity": max((m.get("complexity") or 0 for m in (c.get("methods") or [])), default=0),
+                     "methods": len(c.get("methods") or [])}
+                    for c in (info.classes or [])
+                ]
+            lines = len((root / rel).read_text(encoding="utf-8", errors="ignore").splitlines())
+            files.append({
+                "rel_path": rel, "language": lang, "file_hash": fh,
+                "lines": lines, "units": units,
+                "oversize": info is None,
+            })
+        elif prev.get("file_hash") != fh:
+            changed += 1
+            # 变化文件——重新扫描，替换条目（单元变化由 ledger 侧对比 hash 发现 stale）
+            info = scan_file(str(root / rel))
+            if info is not None:
+                units = [
+                    {"name": f.get("name", ""), "kind": "function",
+                     "complexity": f.get("complexity") or 0,
+                     "is_async": bool(f.get("is_async"))}
+                    for f in (info.functions or [])
+                ] + [
+                    {"name": c.get("name", ""), "kind": "class",
+                     "complexity": max((m.get("complexity") or 0 for m in (c.get("methods") or [])), default=0),
+                     "methods": len(c.get("methods") or [])}
+                    for c in (info.classes or [])
+                ]
+                prev.update({
+                    "file_hash": fh,
+                    "lines": len((root / rel).read_text(encoding="utf-8", errors="ignore").splitlines()),
+                    "units": units, "oversize": False,
+                })
+            else:
+                prev.update({"file_hash": fh, "units": [], "oversize": True})    # 删除的文件
+    removed_rels = set(old_by_rel) - set(new_hashes)
+    if removed_rels:
+        removed = len(removed_rels)
+        files = [f for f in files if f["rel_path"] not in removed_rels]
+
+    # 统计重算
+    languages: dict[str, int] = {}
+    for f in files:
+        languages[f["language"]] = languages.get(f["language"], 0) + 1
+    old["files"] = files
+    old["stats"] = {
+        "total_files": len(files),
+        "total_units": sum(len(f["units"]) for f in files),
+        "total_lines": sum(f["lines"] for f in files),
+        "languages": dict(sorted(languages.items(), key=lambda kv: -kv[1])),
+        "god_files": [
+            {"rel_path": f["rel_path"], "lines": f["lines"], "units": len(f["units"])}
+            for f in files if f["lines"] > 500 or len(f["units"]) > 30
+        ],
+        "hot_functions": sorted(
+            ({"rel_path": f["rel_path"], "name": u["name"], "complexity": u["complexity"]}
+             for f in files for u in f["units"] if u.get("complexity", 0) > 15),
+            key=lambda x: -x["complexity"],
+        )[:30],
+    }
+    old["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    save_inventory(root, old)
+    return {"changed": changed, "added": added, "removed": removed,
+            "inventory": old, "first_time": False}
+
+
+def baseline_units(inv: dict[str, Any]) -> list[dict[str, Any]]:
+    """基线 → 全部单元清单（审查需求的查询底座）。
+
+    每单元：rel_path + name + kind + complexity + file_hash——
+    diff/单函数/模块/全项目等一切范围查询都在这份清单上做过滤。
+    """
+    out: list[dict[str, Any]] = []
+    for f in inv.get("files", []):
+        for u in f.get("units", []):
+            out.append({
+                "rel_path": f["rel_path"], "name": u["name"], "kind": u["kind"],
+                "complexity": u.get("complexity", 0), "file_hash": f["file_hash"],
+            })
+    return out
