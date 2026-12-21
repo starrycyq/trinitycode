@@ -689,6 +689,142 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 
 
 @main.command()
+@click.argument("project_path", type=click.Path(exists=True, path_type=Path), default=".")
+@click.option("--file", "file_", type=click.Path(path_type=Path), default=None, help="指定文件（相对项目根或绝对路径）")
+@click.option("--function", "function_", type=str, default=None, help="指定函数/类名（配合 --file——单函数快审）")
+@click.option("--module", type=click.Path(path_type=Path), default=None, help="指定模块目录（模块批量审）")
+@click.option("--limit", type=int, default=0, help="最多推进 N 个单元（0=不限——推进到清空待审）")
+@click.option("--api-key", "-k", type=str, help="API Key")
+@click.option("--api-url", type=str, help="接口地址（OpenAI 兼容格式）")
+@click.option("--model", type=str, help="模型名")
+@click.option("--max-tokens", type=int, default=16000, help="LLM 最大 token 数")
+@click.option("--thinking-budget", type=int, default=8000, help="推理预算（0=不限制/关思考）")
+@click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度")
+def audit(project_path: Path, file_: Path | None, function_: str | None, module: Path | None,
+          limit: int, api_key: str, api_url: str, model: str,
+          max_tokens: int, thinking_budget: int, intensity: str) -> None:
+    """范围化审计：单函数快审 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
+
+    四种形态共用一条管道：范围 → 单元选择（账本对比）→ 执行 → 留存（账本+产物）。
+
+    无选项 = 增量推进：只审账本里没有的 / 源码变了的 / 出错的单元。
+
+    用法：
+      trinitycode audit                          # 增量推进全部待审单元
+      trinitycode audit --file src/x.py          # 指定文件
+      trinitycode audit --file src/x.py --function run_strategy   # 单函数快审
+      trinitycode audit --module src/core        # 模块批量
+      trinitycode audit --limit 5                # 只推进 5 个单元（预算节奏控制）
+    """
+    import asyncio
+    import os
+
+    from trinitycode.core.trinity.audit_scope import iter_scope
+    from trinitycode.core.trinity.ledger import append_record, object_hash, unit_id
+    from trinitycode.tui.app import _CurlLLMAdapter
+
+    from dotenv import load_dotenv
+    load_dotenv()
+
+    if not api_key:
+        api_key = (
+            os.environ.get("TRINITYCODE_API_KEY")
+            or os.environ.get("GLM5_API_KEY")
+            or os.environ.get("DASHSCOPE_API_KEY")
+            or os.environ.get("DEEPSEEK_API_KEY")
+            or ""
+        )
+    if not api_key:
+        click.echo("未提供 API key（--api-key 或环境变量 TRINITYCODE_API_KEY）", err=True)
+        sys.exit(1)
+    if not api_url:
+        api_url = os.environ.get("TRINITYCODE_API_URL") or "https://api-maas.teleai.com.cn/v1/chat/completions"
+    if not model:
+        model = os.environ.get("TRINITYCODE_MODEL") or "Xing4.1-Preview"
+
+    adapter = _CurlLLMAdapter(
+        key=api_key, model=model, url=api_url,
+        thinking_budget=thinking_budget if thinking_budget > 0 else None,
+    )
+
+    # 范围解析 + 单元选择（不烧 token——纯本地扫描与账本对比）
+    scope = list(iter_scope(project_path, file_, module, function_))
+    total_units = sum(len(pending) for _, pending, _ in scope)
+    if not scope:
+        click.echo("没有待审单元（账本已覆盖该范围，或范围无代码对象）——用 trinitycode status 查看进度")
+        return
+    if function_:
+        click.echo(f"单函数快审: {file_}::{function_}")
+    elif file_:
+        click.echo(f"指定文件: {file_}")
+    elif module:
+        click.echo(f"指定模块: {module}")
+    else:
+        click.echo(f"增量推进: {len(scope)} 个文件有 {total_units} 个待审单元")
+
+    from trinitycode.core.trinity.audit_flow.dispatch import audit_one
+
+    done_count = 0
+    units_run = 0
+    for info, pending, skip_pref in scope:
+        if limit and units_run >= limit:
+            break
+        units_run += len(pending)
+        rel_path = str(Path(info.path).relative_to(project_path))
+        usage_before = adapter.get_usage()
+        try:
+            report = asyncio.run(audit_one(
+                info, adapter, max_tokens=max_tokens,
+                intensity=intensity, skip_prefilter=skip_pref,
+            ))
+        except Exception as e:  # noqa: BLE001
+            click.echo(f"  ✗ {rel_path} 执行异常: {e}", err=True)
+            continue
+        usage_after = adapter.get_usage()
+        spent = {k: usage_after[k] - usage_before[k] for k in usage_after}
+
+        # 账本回写（完成即提交）——对象级 done 记录 + 文件级 token 行
+        obj_map = {o["name"]: o for o in pending}
+        for name in (getattr(report, "done_objects", None) or []):
+            obj = obj_map.get(name)
+            src = (obj.get("source") or "") if obj else ""
+            append_record(project_path, {
+                "unit_id": unit_id(rel_path, name),
+                "file": rel_path.replace("\\", "/"),
+                "object": name,
+                "source_hash": object_hash(src),
+                "status": "done",
+                "model": model,
+                "strategy": getattr(report, "strategy", ""),
+            })
+            done_count += 1
+        # 文件级 token + 发现数行（object=*）——token 归因与红测试发现记录在文件级，
+        # 不均摊到对象（对象级 passed/failed 引擎未分解）
+        if spent.get("calls") or getattr(report, "tests_failed", 0):
+            append_record(project_path, {
+                "unit_id": f"{rel_path.replace(chr(92), '/')}::*",
+                "file": rel_path.replace("\\", "/"),
+                "object": "*",
+                "source_hash": "",
+                "status": "token",  # 仅 token 记账，不算单元状态
+                "tokens": spent,
+                "passed": getattr(report, "tests_passed", 0),
+                "failed": getattr(report, "tests_failed", 0),
+                "model": model,
+            })
+
+        icon = "✗" if getattr(report, "error", "") or (getattr(report, "tests_failed", 0) > 0) else "✓"
+        tok = spent.get("prompt_tokens", 0) + spent.get("completion_tokens", 0)
+        click.echo(
+            f"  [{done_count:>3}] {icon} {rel_path:<45} "
+            f"通过 {getattr(report, 'tests_passed', 0):<4} 失败 {getattr(report, 'tests_failed', 0):<4} "
+            f"token {tok:,}（推理 {spent.get('reasoning_tokens', 0):,}）"
+        )
+
+    click.echo(f"\n推进完成: {done_count} 个单元落账本——trinitycode status 查看整体进度")
+
+
+@main.command()
 @click.argument("project_path", type=click.Path(exists=True, path_type=Path))
 def structure(project_path: Path) -> None:
     """静态结构报告：上帝文件/复杂度热点（纯 AST，零 LLM）。"""
@@ -720,16 +856,80 @@ def report(project_path: Path) -> None:
 @main.command()
 @click.argument("project_path", type=click.Path(exists=True, path_type=Path))
 def status(project_path: Path) -> None:
-    """查询审计进度——后台跑的 check 随时可查（读 checkpoint）。
+    """审计进度总览——账本（ledger）+ checkpoint 双数据源。
 
-    用法：trinitycode status <project_path>
-    显示每文件 通过/失败/覆盖率 + 汇总（跑了多少、几个发现、几个超时）。
+    账本有数据时给项目级视图（done/pending/stale/error 单元计数 + token 汇总）；
+    兼容旧 checkpoint（check 命令的文件级结果）。
     """
     from trinitycode.core.trinity.audit_report import load_checkpoint
+    from trinitycode.core.trinity.ledger import (
+        latest_by_unit,
+        load_ledger,
+        object_hash,
+        summarize,
+        unit_status,
+    )
+    from trinitycode.core.trinity.audit_scope import collect_files
+    from trinitycode.core.trinity.test_dispatcher import scan_file
+
+    ledger = load_ledger(project_path)
+
+    if ledger:
+        latest = latest_by_unit(ledger)
+        # 扫描当前项目对象，与账本对比算 pending/stale
+        total_units = 0
+        pending_units = 0
+        stale_units = 0
+        for p in collect_files(project_path, None, None):
+            info = scan_file(str(p))
+            if info is None:
+                continue
+            try:
+                rel = str(p.relative_to(project_path))
+            except ValueError:
+                continue
+            for o in list(info.functions or []) + list(info.classes or []):
+                total_units += 1
+                st = unit_status(latest, rel, o.get("name", ""),
+                                 object_hash(o.get("source") or ""))
+                if st == "pending":
+                    pending_units += 1
+                elif st == "stale":
+                    stale_units += 1
+        s = summarize(project_path)
+        findings = sum(
+            r.get("failed", 0) for r in latest.values()
+            if r.get("object") == "*"
+        )
+        passed_total = sum(
+            r.get("passed", 0) for r in latest.values()
+            if r.get("object") == "*"
+        )
+        click.echo("项目审计进度（账本驱动——audit 命令的单元级状态）")
+        click.echo(f"  单元总数: {total_units}")
+        click.echo(f"  已审完成: {s['units_done']}")
+        click.echo(f"  待审:     {pending_units}")
+        if findings:
+            click.echo(f"  发现 bug: {findings}（红测试在 tests/——修完转绿即回归套件）")
+        if passed_total:
+            click.echo(f"  回归资产: {passed_total} 项通过测试")
+        if stale_units:
+            click.echo(f"  源码变更: {stale_units}（stale——audit 会自动重审）")
+        if s["units_error"]:
+            click.echo(f"  执行出错: {s['units_error']}")
+        if s["units_blocked"]:
+            click.echo(f"  外部阻塞: {s['units_blocked']}")
+        if s["tokens_total"]:
+            reason = f"，推理 {s['tokens_reasoning']:,}（占 {s['tokens_reasoning'] / s['tokens_total']:.0%}）" if s["tokens_total"] else ""
+            click.echo(f"  token: {s['tokens_total']:,}（{s['calls']} 次调用{reason}）")
+        if s["by_model"]:
+            click.echo(f"  模型分布: {', '.join(f'{k} ×{v}' for k, v in s['by_model'].items())}")
+        click.echo(f"  账本记录: {s['records']} 行（{project_path / '.trinitycode' / 'ledger.jsonl'}）")
+        return
 
     results = load_checkpoint(project_path)
     if not results:
-        click.echo("还没有 checkpoint——先跑 trinitycode check <project>")
+        click.echo("还没有审计记录——先跑 trinitycode audit 或 check <project>")
         return
     total = len(results)
     passed = sum(r.get("passed", 0) for r in results)

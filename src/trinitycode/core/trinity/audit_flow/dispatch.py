@@ -165,8 +165,13 @@ async def audit_one(
     cycle_members: list[str] | None = None,
     intensity: str = DEFAULT_INTENSITY,
     done_objects: set[str] | None = None,
+    skip_prefilter: bool = False,
 ) -> TestReport:
-    """审计单个文件（分块文件会递归处理每块）。"""
+    """审计单个文件（分块文件会递归处理每块）。
+
+    skip_prefilter：用户点名指定范围时置 True——点名的对象不走 LOW 风险预过滤
+    （用户明确要审的，风险分析器无权代替用户决定跳过）。
+    """
     strategy = choose_strategy(info)
 
     if strategy == "skip":
@@ -184,9 +189,9 @@ async def audit_one(
             )
         if len(chunks) == 1:
             # 只有一块时不必标成 chunk，直接按内容走正常策略
-            return await audit_one(chunks[0], llm_adapter, max_tokens, cycle_members, intensity, done_objects)
+            return await audit_one(chunks[0], llm_adapter, max_tokens, cycle_members, intensity, done_objects, skip_prefilter)
         reports = [
-            await audit_one(chunk, llm_adapter, max_tokens, cycle_members, intensity, done_objects)
+            await audit_one(chunk, llm_adapter, max_tokens, cycle_members, intensity, done_objects, skip_prefilter)
             for chunk in chunks
             if chunk.size >= CHUNK_SIZE or chunk.functions
         ]
@@ -199,11 +204,13 @@ async def audit_one(
             skipped=True, skip_reason=f"没有对应策略映射: {strategy}",
         )
 
-    filtered = await prefilter_low_risk(info, strategy)
+    filtered = info
+    if not skip_prefilter:
+        filtered = await prefilter_low_risk(info, strategy)
     if not filtered.functions and spec.obj_kind == "function":
         return TestReport(
             file=info.path, language=info.language, strategy=strategy,
-            skipped=True, skip_reason="全部函数风险级别 LOW，跳过审计",
+            skipped=True, skip_reason="全部函数风险级别 LOW，跳过审计" if not skip_prefilter else "无可审计函数",
         )
 
     if llm_adapter is None:
