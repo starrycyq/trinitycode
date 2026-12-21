@@ -114,3 +114,59 @@ def test_init_config_coverage_zero_is_valid():
         init_config()
     settings = get_settings()
     assert settings.target_coverage == 0.0
+
+# === init_config ===
+import pytest
+from unittest.mock import patch
+from trinitycode.config.settings import init_config, get_settings, reset_settings
+
+
+@pytest.fixture(autouse=True)
+def reset_settings_fixture():
+    reset_settings()
+    yield
+    reset_settings()
+
+
+def test_init_config_bug_hardcoded_reset_on_invalid_string():
+    # Bug: 覆盖率输入非数字字符串时，代码硬编码重置为 80.0，
+    # 而非重置为原始默认覆盖率。业务逻辑：应保留/恢复用户之前设置的默认值。
+    settings = get_settings()
+    settings.target_coverage = 90.0  # 模拟用户已设置的非默认覆盖率
+
+    inputs = iter(["https://api.example.com", "gpt-4", "sk-key", "abc"])
+
+    with patch("builtins.input", side_effect=lambda _: next(inputs)):
+        init_config()
+
+    assert settings.target_coverage == 90.0, \
+        f"无效覆盖率应重置为原始默认值 90.0，实际为 {settings.target_coverage}"
+
+
+def test_init_config_bug_hardcoded_reset_on_out_of_range():
+    # Bug: 覆盖率超出 [0,100] 范围时，代码硬编码重置为 80.0，
+    # 而非重置为原始默认覆盖率。业务逻辑：应恢复用户之前设置的默认值。
+    settings = get_settings()
+    settings.target_coverage = 75.0  # 模拟用户已设置的非默认覆盖率
+
+    inputs = iter(["https://api.example.com", "gpt-4", "sk-key", "150"])
+
+    with patch("builtins.input", side_effect=lambda _: next(inputs)):
+        init_config()
+
+    assert settings.target_coverage == 75.0, \
+        f"超出范围覆盖率应重置为原始默认值 75.0，实际为 {settings.target_coverage}"
+
+
+def test_init_config_bug_no_url_validation():
+    # Bug: api_url 接受任意字符串，无 URL 格式验证。
+    # 业务逻辑：应验证 URL 格式（以 http:// 或 https:// 开头），拒绝无效格式。
+    settings = get_settings()
+
+    inputs = iter(["not-a-valid-url", "gpt-4", "sk-key", "80"])
+
+    with patch("builtins.input", side_effect=lambda _: next(inputs)):
+        init_config()
+
+    assert settings.llm_api_url == "", \
+        f"无效 URL 应被拒绝，实际被设置为 '{settings.llm_api_url}'"

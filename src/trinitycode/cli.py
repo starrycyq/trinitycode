@@ -697,6 +697,7 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--chain", "chain_", is_flag=True, help="链路审查：--function 指定的入口函数 + 其直接下游（注入下游源码到审计上下文）")
 @click.option("--dry", "dry_", is_flag=True, help="只解析范围显示将审什么，零 LLM 调用（不烧 token）")
 @click.option("--limit", type=int, default=0, help="最多推进 N 个单元（0=不限——推进到清空待审）")
+@click.option("--budget", "budget_", type=int, default=0, help="token 预算上限（本轮已花费达到即停止推进；0=不限）")
 @click.option("--api-key", "-k", type=str, help="API Key")
 @click.option("--api-url", type=str, help="接口地址（OpenAI 兼容格式）")
 @click.option("--model", type=str, help="模型名")
@@ -704,7 +705,7 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--thinking-budget", type=int, default=8000, help="推理预算（0=不限制/关思考）")
 @click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度")
 def audit(project_path: Path, file_: Path | None, function_: str | None, module: Path | None,
-          diff_: bool, chain_: bool, dry_: bool, limit: int, api_key: str, api_url: str, model: str,
+          diff_: bool, chain_: bool, dry_: bool, limit: int, budget_: int, api_key: str, api_url: str, model: str,
           max_tokens: int, thinking_budget: int, intensity: str) -> None:
     """范围化审计：diff 快审 / 单函数 / 链路审查 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
 
@@ -721,11 +722,13 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
       trinitycode audit --file src/x.py --function run_strategy --chain   # 链路审查（入口+直接下游）
       trinitycode audit --module src/core        # 模块批量
       trinitycode audit --limit 5                # 只推进 5 个单元（预算节奏控制）
+      trinitycode audit --budget 50000          # token 预算上限——达到即停（预算有限）
     """
     import asyncio
     import os
 
     from trinitycode.core.trinity.audit_scope import iter_scope
+    from trinitycode.core.trinity.budget import budget_exhausted, format_budget_report
     from trinitycode.core.trinity.ledger import append_record, object_hash, unit_id
     from trinitycode.core.trinity.inventory import refresh as refresh_inventory, clear_diff
 
@@ -827,8 +830,19 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
     done_count = 0
     units_run = 0
-    for info, pending, done, skip_pref in scope:
+    spent_total = 0  # 本轮累计 token（预算检查的依据）
+    budget_stopped = False
+    for idx, (info, pending, done, skip_pref) in enumerate(scope):
         if limit and units_run >= limit:
+            break
+        # 预算检查（开审前——达到即停，后续文件留待下次）
+        if budget_exhausted(spent_total, budget_):
+            budget_stopped = True
+            remaining_files = len(scope) - idx
+            remaining_units = sum(len(p) for _, p, _, _ in scope[idx:])
+            click.echo(format_budget_report(
+                spent_total, budget_, remaining_files, remaining_units,
+            ))
             break
         units_run += len(pending)
         rel_path = str(Path(info.path).relative_to(project_path))
@@ -879,6 +893,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
         icon = "✗" if getattr(report, "error", "") or (getattr(report, "tests_failed", 0) > 0) else "✓"
         tok = spent.get("prompt_tokens", 0) + spent.get("completion_tokens", 0)
+        spent_total += tok
         click.echo(
             f"  [{done_count:>3}] {icon} {rel_path:<45} "
             f"通过 {getattr(report, 'tests_passed', 0):<4} 失败 {getattr(report, 'tests_failed', 0):<4} "
@@ -890,7 +905,10 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
         if not getattr(report, "error", ""):
             clear_diff(project_path, {rel_path.replace("\\", "/")})
 
-    click.echo(f"\n推进完成: {done_count} 个单元落账本——trinitycode status 查看整体进度")
+    if budget_stopped:
+        click.echo(f"\n预算停止: {done_count} 个单元落账本——trinitycode status 查看进度")
+    else:
+        click.echo(f"\n推进完成: {done_count} 个单元落账本——trinitycode status 查看整体进度")
 
 
 @main.command()
@@ -1122,7 +1140,7 @@ def commands() -> None:
     """列出所有可用命令（agent 发现用）。"""
     click.echo("TrinityCode v3.2 可用命令：")
     click.echo("")
-    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进")
+    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进 / --budget 预算")
     click.echo("  check <project>          审计代码：找 bug + 写测试 + 修 bug")
     click.echo("  verify <project>         修复验证闭环：重跑审计产物，红/绿分账确认修复")
     click.echo("  structure <project>     静态结构报告：上帝文件/复杂度热点（零 LLM）")
@@ -1148,7 +1166,7 @@ def commands() -> None:
 def help(command_name: str) -> None:
     """查看某命令的用法。"""
     help_texts = {
-        "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N]\n  --diff 只审未审变化 / --chain 链路审查（入口函数+直接下游）/ 单函数快审 / 指定文件 / 模块批量 / 无参=账本驱动增量推进",
+        "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N] [--budget T]\n  --diff 只审未审变化 / --chain 链路审查 / 单函数快审 / 文件 / 模块批量 /\n  无参=账本驱动增量推进；--budget token 预算上限（达到即停）",
         "check": "审计代码：trinitycode check <project_path> [--depth quick|full] [--timeout SECONDS] [--max-tokens N] [--api-key KEY] [--json]\n  找 bug + 写暴露 bug 的测试 + 修 bug",
         "verify": "修复验证闭环：trinitycode verify <project> [--file F]\n  重跑审计产物测试，红/绿分账：红转绿=修复确认，绿转红=回归",
         "structure": "结构报告：trinitycode structure <project_path>\n  上帝文件/复杂度热点（纯 AST，零 LLM）",
