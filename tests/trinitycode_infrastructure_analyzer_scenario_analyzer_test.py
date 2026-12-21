@@ -64,3 +64,72 @@ def test_ScenarioAnalyzer_records_runtime_service_with_actual_count(tmp_path):
     assert kwargs["stage"] == "scenario_analysis"
     assert kwargs["data"]["total_scenarios"] == len(scenarios) == 1
     assert kwargs["data"]["source_paths"] == [str(src), str(missing)]
+
+# === ScenarioAnalyzer ===
+import ast
+import asyncio
+import pytest
+from pathlib import Path
+from trinitycode.infrastructure.analyzer.scenario_analyzer import ScenarioAnalyzer
+
+def test_ScenarioAnalyzer_analyze_async_function_not_analyzed(tmp_path):
+    analyzer = ScenarioAnalyzer()
+    py_file = tmp_path / 'async_mod.py'
+    py_file.write_text('async def fetch_data():\n    return await something()\n', encoding='utf-8')
+    scenarios = asyncio.run(analyzer._analyze_file(py_file))
+    assert len(scenarios) == 1
+    assert scenarios[0]['name'] == 'fetch_data'
+
+def test_ScenarioAnalyzer_analyze_function_filters_simple():
+    analyzer = ScenarioAnalyzer()
+    source = 'def simple():\n    pass\n'
+    tree = ast.parse(source)
+    node = tree.body[0]
+    result = analyzer._analyze_function(node, source, Path('test.py'))
+    assert result is None
+
+def test_ScenarioAnalyzer_analyze_function_with_calls():
+    analyzer = ScenarioAnalyzer()
+    source = 'def process():\n    helper()\n    validate()\n'
+    tree = ast.parse(source)
+    node = tree.body[0]
+    result = analyzer._analyze_function(node, source, Path('test.py'))
+    assert result is not None
+    assert result['name'] == 'process'
+    assert result['calls'] == ['helper', 'validate']
+    assert result['complexity'] == 2
+
+def test_ScenarioAnalyzer_analyze_class_methods():
+    analyzer = ScenarioAnalyzer()
+    source = 'class Service:\n    def handle(self):\n        self.process()\n'
+    tree = ast.parse(source)
+    class_node = tree.body[0]
+    scenarios = analyzer._analyze_class(class_node, source, Path('test.py'))
+    assert len(scenarios) == 1
+    assert scenarios[0]['type'] == 'method'
+    assert scenarios[0]['class'] == 'Service'
+    assert scenarios[0]['name'] == 'handle'
+
+def test_ScenarioAnalyzer_get_call_name_attribute():
+    analyzer = ScenarioAnalyzer()
+    source = 'x = obj.method()\n'
+    tree = ast.parse(source)
+    call_node = tree.body[0].value
+    name = analyzer._get_call_name(call_node)
+    assert name == 'method'
+
+def test_ScenarioAnalyzer_get_call_name_name():
+    analyzer = ScenarioAnalyzer()
+    source = 'x = func(arg)\n'
+    tree = ast.parse(source)
+    call_node = tree.body[0].value
+    name = analyzer._get_call_name(call_node)
+    assert name == 'func'
+
+def test_ScenarioAnalyzer_get_call_name_complex():
+    analyzer = ScenarioAnalyzer()
+    source = 'x = a.b.c()\n'
+    tree = ast.parse(source)
+    call_node = tree.body[0].value
+    name = analyzer._get_call_name(call_node)
+    assert name == 'c'

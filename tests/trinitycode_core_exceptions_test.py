@@ -42,3 +42,43 @@ def test_handle_error_does_not_alias_caller_context():
     assert result.details == {"node": "n1"}
     result.details["injected"] = True
     assert context == {"node": "n1"}
+
+# === handle_error ===
+import pytest
+from trinitycode.core.exceptions import (
+    FileOperationError,
+    TrinityCodeError,
+    handle_error,
+)
+
+
+def test_handle_error_bug_filenotfound_without_filename():
+    # Bug: FileNotFoundError can be raised with only a message (filename is None).
+    # Code builds f"File not found: {error.filename}" -> "File not found: None",
+    # silently discarding the original error message. Business logic: fall back
+    # to str(error) when filename is None.
+    error = FileNotFoundError("config.yaml could not be located")
+    result = handle_error(error, context={"source": "loader"})
+    assert isinstance(result, FileOperationError)
+    assert result.message == "File not found: config.yaml could not be located"
+    assert result.details == {"source": "loader"}
+
+
+def test_handle_error_bug_permissionerror_without_filename():
+    # Bug: same defect in the PermissionError branch — .filename is None when
+    # raised without a filename, producing "Permission denied: None" instead
+    # of surfacing the original error text.
+    error = PermissionError("access denied for secret.key")
+    result = handle_error(error)
+    assert isinstance(result, FileOperationError)
+    assert result.message == "Permission denied: access denied for secret.key"
+
+
+def test_handle_error_filename_present_regression():
+    # Sanity/regression: when filename IS set, message must embed the path
+    # (guards the fix above from breaking the normal errno-style raise path).
+    error = FileNotFoundError(2, "No such file or directory", "/missing/path.txt")
+    result = handle_error(error)
+    assert isinstance(result, FileOperationError)
+    assert result.message == "File not found: /missing/path.txt"
+    assert result.cause is error

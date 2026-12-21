@@ -4,6 +4,32 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第一批：dispatch.py 52 红（2026-12-22）
+
+**接受的真发现（3 项）**：
+- **intensity floor 语义**：pick_execution_tier 文档说"用户强度是下限"，
+  但代码只认 "deep" 且会**降级** coverage——实现 floor 语义（显式强度抬档、
+  永不降级）；且 floor 只对**显式传入**的强度生效（intensity=None=纯复杂度
+  分档——默认不 floor，保 quick 档可达性）
+- **_merge_reports 错误丢失**：只留第一个错误——join 全部（"; " 分隔）
+- **_merge_reports 覆盖高估**：max() 高估——按 functions_tested 加权平均；
+  skip_reason 只在整体 skipped 时携带（状态一致）
+
+**驳回的夹具缺陷（52 红的大头）**：
+- `_make_info` 传 FileInfo 不接受的 content= kwarg（全 TypeError）
+- 重复 `_make_info` 定义遮蔽（MagicMock 版被 FileInfo 版盖掉）
+- prefilter 测试 patch 错目标（dispatch.FunctionAnalyzer 是函数内导入——
+  patch 源模块 trinitycode.infrastructure.analyzer.function_analyzer）
+- 重复 `_make_fallback` 定义遮蔽（original.py 被 a.py 盖掉）
+
+**连带修真 bug（floor 语义的副作用）**：run_audit 超时按 floor 后档位算——
+默认 intensity="standard" 把 quick 文件抬成 standard → 超时 3600s
+（test_run_audit_timeout_records_error 挂死 3600s）。修：run_audit/
+audit_one 的 intensity 默认改 None（显式才 floor），超时用 floor 后档位
+（多轮档要长超时——显式 deep 的 quick 文件审计跑 deep，超时也跟着抬）。
+
+**实测**：dispatch 产物 60/60 全绿；全套回归（timeout 测试不再挂）✓
+
 ### 覆盖率基线 + 清单视图——"审计后想看指标改变"（2026-12-21，用户点破的第三个缺口）
 
 用户点破：初始化只跑一次套件（几分钟一次性），后面基于基线数值做增量

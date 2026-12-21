@@ -497,3 +497,35 @@ async def test_multi_batch_generation(tmp_path):
     # standard→deep 档：2+ 批生成——第 2 批 prompt 带补充要求（BATCH_TAIL 多轮机制）
     assert len(prompts) >= 2, f"应多轮生成，实际 {len(prompts)} 次调用"
     assert any("补充要求" in p for p in prompts), "第 2 批 prompt 应带补充要求（多轮生成机制）"
+
+async def test_all_objects_fail_validation_no_crash(tmp_path):
+    """standard 档（per_object_exec=True）下所有对象首轮验证全失败——
+    exec_result 未赋值就被引用 → NameError（实测：migrate_to_steps.py 崩溃）。
+    修复：exec_result 循环前预初始化。
+    """
+    from unittest.mock import patch
+
+    class FakeAdapter:
+        def generate_with_metadata(self, prompt, **kwargs):
+            class R:
+                content = "should not reach execution"
+            return R()
+
+    f = tmp_path / "src" / "pkg" / "add.py"
+    f.parent.mkdir(parents=True)
+    f.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    info = FileInfo(
+        path=str(f), language="python", size=30,
+        functions=[{"name": "add", "line": 1, "params": ["a", "b"],
+                    "is_async": False, "complexity": 10,  # standard 档
+                    "source": "def add(a, b):\n    return a + b"}],
+    )
+    # 验证全失败——generate_validated 返回 None
+    def _fail_generate(*a, **kw):
+        return None, "验证失败", []
+    with patch(
+        "trinitycode.core.trinity.audit_flow.engine.generate_validated",
+        side_effect=_fail_generate,
+    ):
+        report = await audit_one(info, FakeAdapter(), intensity="standard")
+    assert report.error  # 如实报错（验证失败），不 NameError 崩溃

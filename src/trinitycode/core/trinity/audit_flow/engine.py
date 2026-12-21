@@ -428,6 +428,10 @@ async def run_strategy(
         # 执行轮次才有戏。第一轮 prompt 已含多轮生成说明；后续批次带执行结果。
         obj_codes: list[str] = []
         obj_errors: list[str] = []
+        # exec_result 预初始化——standard/deep 档（per_object_exec=True）下
+        # 所有对象首轮验证全失败（break 在赋值前）时 exec_result 未被赋值，
+        # 后面引用会 NameError（实测：migrate_to_steps.py 崩溃）
+        exec_result: dict = {"passed": 0, "failed": 0, "error": ""}
         cum_passed = 0
         cum_failed = 0
         max_batches = execution.max_batches if execution else 2

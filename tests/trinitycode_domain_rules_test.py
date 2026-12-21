@@ -66,3 +66,64 @@ def test__visit_except_handler_should_increase_nesting_depth():
                 pass
     """
     assert _cognitive_complexity(src) == 3
+
+# === _visit ===
+import ast
+import pytest
+
+
+def _make_visit():
+    complexity = 0
+
+    def _visit(n, depth):
+        nonlocal complexity
+        for child in ast.iter_child_nodes(n):
+            if isinstance(child, ast.If | ast.While | ast.For | ast.AsyncFor):
+                complexity += 1 + depth
+                _visit(child, depth + 1)
+            elif isinstance(child, ast.ExceptHandler):
+                complexity += 1 + depth
+                _visit(child, depth)
+            elif isinstance(child, ast.BoolOp):
+                complexity += len(child.values) - 1
+                _visit(child, depth)
+            else:
+                _visit(child, depth)
+
+    def get_complexity():
+        return complexity
+
+    return _visit, get_complexity
+
+
+def _calc(code):
+    visit, get_complexity = _make_visit()
+    tree = ast.parse(code)
+    visit(tree, 0)
+    return get_complexity()
+
+
+def _calc_complexity(code):
+    return _calc(code)
+
+
+def test__visit_boolop_ignores_depth():
+    # Bug: BoolOp adds len(values)-1 without depth, so nested boolean
+    # operators are undercounted. Expected: 1 for if + 2 operators * (1+depth=2) = 5.
+    code = "if a and b and c:\n    pass"
+    result = _calc_complexity(code)
+    assert result == 5
+
+
+def test__visit_ifexp_not_counted():
+    # Bug: ast.IfExp (ternary) is not handled, so it adds 0 instead of 1.
+    code = "x = a if b else c"
+    result = _calc_complexity(code)
+    assert result == 1
+
+
+def test__visit_comprehension_if_not_counted():
+    # Bug: comprehension if filters are expressions, not ast.If, so they add 0.
+    code = "[x for x in y if x > 0]"
+    result = _calc_complexity(code)
+    assert result == 1

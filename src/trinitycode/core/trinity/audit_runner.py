@@ -147,7 +147,7 @@ async def run_audit(
     file_timeout: int = 600,
     max_tokens: int = 16000,
     thinking_budget: int | None = 8000,
-    intensity: str = "standard",
+    intensity: str | None = None,
 ) -> list[dict[str, Any]]:
     """跑审计，生成测试，修 bug。
 
@@ -305,6 +305,8 @@ async def run_audit(
                 len(c.get("methods", [])) for c in info.classes
             )
             base_timeout = file_timeout * max(1, (obj_count + 2) // 3)
+            # 超时按审计实际跑的档位（intensity floor 后的——多轮档要长超时；
+            # intensity=None 时纯复杂度档位）
             tier = pick_execution_tier(info, intensity)
             if tier != "quick":
                 base_timeout = max(base_timeout, 3600)

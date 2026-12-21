@@ -642,3 +642,729 @@ def test_TestStrategy_from_dict_rejects_non_positive_max_test_cases():
             message = str(exc).lower()
         assert rejected is True, f"max_test_cases={bad} 应被拒绝，实际被接受"
         assert "max_test_cases" in message
+
+# === StrategyType ===
+import pytest
+from trinitycode.domain.models import StrategyType
+
+
+def test_StrategyType_members_and_values():
+    # 不变量：枚举必须恰好包含三个成员，且每个成员的字符串值与其名称（小写）一致
+    assert len(StrategyType) == 3
+    assert StrategyType.BASIC.value == "basic"
+    assert StrategyType.STRUCTURED.value == "structured"
+    assert StrategyType.COMPREHENSIVE.value == "comprehensive"
+
+
+def test_StrategyType_str_equality():
+    # 不变量：作为 str 子类，枚举成员应与对应字符串字面量相等（str-Enum 语义）
+    assert StrategyType.BASIC == "basic"
+    assert StrategyType.STRUCTURED == "structured"
+    assert StrategyType.COMPREHENSIVE == "comprehensive"
+    assert StrategyType("basic") is StrategyType.BASIC
+
+
+def test_StrategyType_rejects_invalid_value():
+    # 不变量：用非法字符串查找成员必须抛 ValueError，不能静默返回 None 或其他值
+    with pytest.raises(ValueError):
+        StrategyType("invalid")
+    with pytest.raises(ValueError):
+        StrategyType("")
+    # 显式断言：非法查找不应创建新成员，枚举成员数量保持不变
+    assert len(StrategyType) == 3
+    assert not hasattr(StrategyType, "invalid")
+    assert not hasattr(StrategyType, "")
+
+# === Priority ===
+import pytest
+from trinitycode.domain.models import Priority
+
+def test_priority_has_exactly_three_members():
+    # 不变量：Priority 应恰好包含 LOW/MEDIUM/HIGH 三个优先级，不多不少
+    assert set(Priority.__members__.keys()) == {"LOW", "MEDIUM", "HIGH"}
+    assert len(Priority) == 3
+
+def test_priority_values_match_names_lowercase():
+    # 不变量：每个成员的字符串值应等于其名称的小写形式
+    assert Priority.LOW.value == "low"
+    assert Priority.MEDIUM.value == "medium"
+    assert Priority.HIGH.value == "high"
+
+def test_priority_rejects_invalid_value():
+    # 非法输入：通过不存在的值构造应抛 ValueError
+    with pytest.raises(ValueError) as exc_info:
+        Priority("critical")
+    assert exc_info.value is not None
+    assert "critical" in str(exc_info.value)
+
+# === Paradigm ===
+import pytest
+from trinitycode.domain.models import Paradigm
+
+def test_Paradigm_all_members_have_correct_values():
+    assert len(Paradigm) == 3
+    assert Paradigm.OOP.value == 'oop'
+    assert Paradigm.FUNCTIONAL.value == 'functional'
+    assert Paradigm.MIXED.value == 'mixed'
+
+def test_Paradigm_is_string_subclass():
+    assert isinstance(Paradigm.OOP, str)
+    assert Paradigm.OOP == 'oop'
+    assert Paradigm.FUNCTIONAL == 'functional'
+
+# === NamingConvention ===
+import pytest
+from trinitycode.domain.models import NamingConvention
+
+
+def test_namingconvention_valid_values():
+    # 不变量：三个命名约定必须存在且值正确
+    assert NamingConvention.SNAKE_CASE.value == "snake_case"
+    assert NamingConvention.CAMEL_CASE.value == "camel_case"
+    assert NamingConvention.PASCAL_CASE.value == "pascal_case"
+
+
+def test_namingconvention_rejects_invalid_value():
+    # 不变量：非法字符串必须被拒绝（ValueError），不能静默放行
+    with pytest.raises(ValueError) as exc_info:
+        NamingConvention("invalid_convention")
+    assert "invalid_convention" in str(exc_info.value)
+
+
+def test_namingconvention_value_lookup_is_case_sensitive():
+    # 不变量：枚举值查找是大小写敏感的，"SNAKE_CASE" 不等于 "snake_case"
+    with pytest.raises(ValueError) as exc_info:
+        NamingConvention("SNAKE_CASE")
+    assert "SNAKE_CASE" in str(exc_info.value)
+
+# === TestPattern ===
+import pytest
+from trinitycode.domain.models import TestPattern
+
+def test_testpattern_valid_values():
+    assert TestPattern('pytest') is TestPattern.PYTEST
+    assert TestPattern('unittest') is TestPattern.UNTEST
+
+def test_testpattern_str_equality():
+    assert TestPattern.PYTEST == 'pytest'
+    assert TestPattern.UNTEST == 'unittest'
+    assert TestPattern.PYTEST.value == 'pytest'
+    assert TestPattern.UNTEST.value == 'unittest'
+
+# === ImportStyle ===
+import pytest
+from trinitycode.domain.models import ImportStyle
+
+
+def test_ImportStyle_has_exactly_two_members():
+    # 不变量：ImportStyle 必须恰好包含 ABSOLUTE 和 RELATIVE 两个成员
+    # 若有人误删或误增成员，此测试应失败
+    member_names = {m.name for m in ImportStyle}
+    assert member_names == {"ABSOLUTE", "RELATIVE"}
+
+
+def test_ImportStyle_member_values_match_lowercase_names():
+    # 不变量：每个成员的字符串值必须等于其名称的小写形式
+    # 若值被错误修改（如 "Absolute" 或 "abs"），此测试应失败
+    assert ImportStyle.ABSOLUTE.value == "absolute"
+    assert ImportStyle.RELATIVE.value == "relative"
+
+
+def test_ImportStyle_rejects_invalid_value():
+    # 不变量：传入非法字符串必须抛 ValueError，不能静默返回 None 或其他成员
+    # 缺陷风险：若实现改为返回 None 或忽略非法值，将静默放行非法输入
+    with pytest.raises(ValueError, match="invalid_style"):
+        ImportStyle("invalid_style")
+    # 强断言：非法值绝不能匹配任何现有成员的值
+    assert "invalid_style" not in {m.value for m in ImportStyle}
+
+# === DocstringStyle ===
+import pytest
+from trinitycode.domain.models import DocstringStyle
+
+def test_DocstringStyle_members_have_correct_values():
+    # 不变量：三个枚举成员的值必须与名称（小写）一致
+    assert DocstringStyle.GOOGLE.value == "google"
+    assert DocstringStyle.NUMPY.value == "numpy"
+    assert DocstringStyle.SPHINX.value == "sphinx"
+
+def test_DocstringStyle_rejects_invalid_value():
+    # 不变量：非法值查找必须抛 ValueError，不能静默返回 None 或其他成员
+    with pytest.raises(ValueError) as exc_info:
+        DocstringStyle("invalid_style")
+    assert "invalid_style" in str(exc_info.value)
+
+def test_DocstringStyle_members_are_comparable_to_plain_strings():
+    # 不变量：作为 str-Enum，成员应与同值字符串相等（跨方法交互/序列化场景依赖此行为）
+    assert DocstringStyle.GOOGLE == "google"
+    assert DocstringStyle.NUMPY == "numpy"
+    assert DocstringStyle.SPHINX == "sphinx"
+
+# === CodeSegment.def __post_init__(self) ===
+import pytest
+from pathlib import Path
+from trinitycode.domain.models import CodeSegment
+
+
+def test_CodeSegment_def___post_init___self__rejects_empty_name():
+    # Bug: __post_init__ does not validate name field; empty string should be rejected
+    # A code segment without a name is meaningless for test generation
+    with pytest.raises(ValueError, match="name") as exc_info:
+        CodeSegment(file=Path("test.py"), name="", start_line=1, end_line=5)
+    assert "name" in str(exc_info.value)
+    assert exc_info.type is ValueError
+
+
+def test_CodeSegment_def___post_init___self__rejects_none_file():
+    # Bug: __post_init__ does not validate file field; None should be rejected
+    # A code segment must belong to a file; None file breaks downstream operations
+    with pytest.raises(ValueError, match="file") as exc_info:
+        CodeSegment(file=None, name="test_func", start_line=1, end_line=5)
+    assert "file" in str(exc_info.value)
+    assert exc_info.type is ValueError
+
+
+def test_CodeSegment_def___post_init___self__rejects_none_maintainability_index():
+    # Bug: None maintainability_index causes TypeError instead of ValueError
+    # The comparison `0 <= None <= 100` raises TypeError; should raise ValueError with clear message
+    with pytest.raises(ValueError, match="maintainability_index") as exc_info:
+        CodeSegment(
+            file=Path("test.py"), name="test_func", start_line=1, end_line=5,
+            maintainability_index=None
+        )
+    assert "maintainability_index" in str(exc_info.value)
+    assert exc_info.type is ValueError
+
+# === CodeSegment.def difficulty_score(self) ===
+import pytest
+from pathlib import Path
+from trinitycode.domain.models import CodeSegment
+
+
+def test_CodeSegment_difficulty_score_maintainability_index_ignored():
+    # 缺陷：difficulty_score 完全忽略 maintainability_index 字段。
+    # 业务逻辑：maintainability_index 越低（代码越难维护），difficulty_score 应越高。
+    # 当前实现不引用该字段，两个仅 MI 不同的 segment 得到完全相同的分数。
+    seg_easy = CodeSegment(
+        file=Path("f.py"), name="func", start_line=1, end_line=10,
+        maintainability_index=100.0, cyclomatic_complexity=5, cognitive_complexity=3,
+    )
+    seg_hard = CodeSegment(
+        file=Path("f.py"), name="func", start_line=1, end_line=10,
+        maintainability_index=10.0, cyclomatic_complexity=5, cognitive_complexity=3,
+    )
+    assert seg_hard.difficulty_score > seg_easy.difficulty_score
+
+
+def test_CodeSegment_difficulty_score_zero_when_nothing_missing():
+    # 基线不变量：无 missing lines/branches、零复杂度 → score 应为 0.0
+    seg = CodeSegment(
+        file=Path("f.py"), name="func", start_line=1, end_line=10,
+        cyclomatic_complexity=0, cognitive_complexity=0,
+    )
+    assert seg.difficulty_score == 0.0
+
+
+def test_CodeSegment_difficulty_score_missing_branches_weighted_higher():
+    # 验证 missing_branches 权重(2.0) 高于 missing_lines 权重(0.5)
+    seg_b = CodeSegment(
+        file=Path("f.py"), name="func", start_line=1, end_line=10,
+        missing_branches={(1, 2), (3, 4)},
+    )
+    seg_l = CodeSegment(
+        file=Path("f.py"), name="func", start_line=1, end_line=10,
+        missing_lines={1, 2, 3, 4},
+    )
+    assert seg_b.difficulty_score == 4.0
+    assert seg_l.difficulty_score == 2.0
+
+# === CodeSegment.def coverage_percentage(self) ===
+from pathlib import Path
+
+import pytest
+
+from trinitycode.domain.models import CodeSegment
+
+
+def test_codesegment_def_coverage_percentage_self__ignores_covered_lines_outside_segment():
+    # 缺陷：coverage_percentage 直接 len(covered_lines)，未过滤段外行号。
+    # 段外 covered 行会把覆盖率推到 100% 以上；业务上覆盖率应只统计段内行。
+    seg = CodeSegment(
+        file=Path("mod.py"),
+        name="foo",
+        start_line=10,
+        end_line=20,  # 段内共 11 行
+        covered_lines=set(range(1, 26)),  # 25 行被覆盖，其中仅 11 行在段内
+    )
+    # 业务期望：段内 11/11 全部覆盖 → 100.0（实际会算出 ~227.27）
+    assert seg.coverage_percentage == 100.0
+
+
+def test_codesegment_def_coverage_percentage_self__out_of_range_lines_inflate_partial_coverage():
+    # 缺陷：混入段外 covered 行后，段内部分覆盖被高估。
+    seg = CodeSegment(
+        file=Path("mod.py"),
+        name="foo",
+        start_line=10,
+        end_line=20,
+        covered_lines={10, 11, 12, 999},  # 段内仅 3 行覆盖，999 在段外
+    )
+    # 业务期望：3/11*100 ≈ 27.27（实际会算出 4/11*100 ≈ 36.36）
+    assert seg.coverage_percentage == pytest.approx(300 / 11)
+
+
+def test_codesegment_def_coverage_percentage_self__is_fully_covered_with_missing_in_range_line():
+    # 缺陷：段外 covered 行使 coverage_percentage >= 100，
+    # is_fully_covered 误判为 True，尽管段内仍有行未覆盖。
+    seg = CodeSegment(
+        file=Path("mod.py"),
+        name="foo",
+        start_line=10,
+        end_line=20,
+        covered_lines=set(range(10, 20)) | {1, 2, 3, 4, 5},  # 段内缺第 20 行
+    )
+    # 业务期望：段内缺行 → 未完全覆盖（实际因段外行膨胀误判为 True）
+    assert seg.is_fully_covered is False
+
+
+def test_codesegment_def_coverage_percentage_self__normal_partial_coverage():
+    # 正常路径回归保护：段内部分覆盖应得到正确百分比。
+    seg = CodeSegment(
+        file=Path("mod.py"),
+        name="foo",
+        start_line=5,
+        end_line=9,  # 共 5 行
+        covered_lines={5, 6},
+    )
+    assert seg.coverage_percentage == pytest.approx(40.0)
+
+# === CodeSegment.def is_fully_covered(self) ===
+import pytest
+from pathlib import Path
+from trinitycode.domain.models import CodeSegment
+
+
+def test_codesegment_def_is_fully_covered_self__out_of_range_covered_lines():
+    # Bug: covered_lines not constrained to [start_line, end_line].
+    # Out-of-range entries inflate the covered count, so coverage_percentage
+    # reaches 100% even when in-range lines are uncovered → false positive.
+    seg = CodeSegment(
+        file=Path("test.py"),
+        name="func",
+        start_line=1,
+        end_line=3,
+        covered_lines={1, 2, 5},  # line 5 is out of range; line 3 is uncovered
+    )
+    # Business expectation: line 3 within the segment is NOT covered
+    assert seg.is_fully_covered is False
+
+
+def test_codesegment_def_is_fully_covered_self__missing_lines_ignored():
+    # Bug: is_fully_covered only checks coverage_percentage (covered_lines)
+    # and ignores missing_lines. If missing_lines is non-empty the segment
+    # should NOT be fully covered, even if covered_lines claims full coverage.
+    seg = CodeSegment(
+        file=Path("test.py"),
+        name="func",
+        start_line=1,
+        end_line=3,
+        covered_lines={1, 2, 3},
+        missing_lines={3},  # line 3 explicitly marked as missing
+    )
+    # Business expectation: missing_lines non-empty → NOT fully covered
+    assert seg.is_fully_covered is False
+
+
+def test_codesegment_def_is_fully_covered_self__normal_full_coverage():
+    # Normal path: all in-range lines covered and no missing lines
+    seg = CodeSegment(
+        file=Path("test.py"),
+        name="func",
+        start_line=1,
+        end_line=3,
+        covered_lines={1, 2, 3},
+        missing_lines=set(),
+    )
+    assert seg.is_fully_covered is True
+
+# === CodeSegment.def get_excerpt(self, context_lines: int=5) ===
+import pytest
+from pathlib import Path
+from trinitycode.domain.models import CodeSegment
+
+
+def test_codesegment_def_get_excerpt_self__context_lines__int_5__normal_excerpt():
+    # 正常路径不变量：1-based 行号正确换算为 0-based 索引，context_lines 前后各取对应行
+    source = "\n".join(f"line {i}" for i in range(1, 21))
+    seg = CodeSegment(
+        file=Path("test.py"),
+        name="foo",
+        start_line=10,
+        end_line=12,
+        source_code=source,
+    )
+    result = seg.get_excerpt(context_lines=2)
+    expected = "\n".join(f"line {i}" for i in range(8, 15))
+    assert result == expected
+
+
+def test_codesegment_def_get_excerpt_self__context_lines__int_5__rejects_negative_context_lines():
+    # 缺陷：get_excerpt 未校验 context_lines，负数会静默产生错位摘录（start 前移、end 后缩）
+    # 业务期望：非法 context_lines（< 0）必须抛 ValueError，与 __post_init__ 的入参校验风格一致
+    seg = CodeSegment(
+        file=Path("test.py"),
+        name="foo",
+        start_line=1,
+        end_line=10,
+        source_code="\n".join(f"line {i}" for i in range(1, 11)),
+    )
+    with pytest.raises(ValueError, match="context_lines") as exc_info:
+        seg.get_excerpt(context_lines=-1)
+    assert "context_lines" in str(exc_info.value)
+
+
+def test_codesegment_def_get_excerpt_self__context_lines__int_5__handles_none_source_code():
+    # 缺陷：source_code=None 时 get_excerpt 抛 AttributeError（None.split）
+    # __post_init__ 未校验 source_code 类型；get_excerpt 应优雅降级返回空串
+    seg = CodeSegment(
+        file=Path("test.py"),
+        name="foo",
+        start_line=1,
+        end_line=10,
+        source_code=None,
+    )
+    assert seg.get_excerpt() == ""
+
+# === CodeSegment.def to_dict(self) ===
+import pytest
+from pathlib import Path
+from trinitycode.domain.models import CodeSegment
+
+
+def test_CodeSegment_def_to_dict_self__includes_generation_history():
+    # Bug: generation_history field exists in the class but is omitted from to_dict output.
+    # Business expectation: to_dict must serialize ALL serializable fields, including generation_history.
+    seg = CodeSegment(
+        file=Path("src/test.py"),
+        name="calculate_total",
+        start_line=1,
+        end_line=20,
+        generation_history={"attempt_1": {"status": "failed", "error": "AssertionError"}},
+    )
+    d = seg.to_dict()
+    assert "generation_history" in d, "generation_history must be present in to_dict output"
+    assert d["generation_history"] == {"attempt_1": {"status": "failed", "error": "AssertionError"}}
+
+
+def test_CodeSegment_def_to_dict_self__round_trip_preserves_generation_history():
+    # Bug: to_dict drops generation_history, so from_dict(to_dict(x)) silently loses generation history.
+    # Business expectation: round-trip serialization must preserve all data fields.
+    seg = CodeSegment(
+        file=Path("src/test.py"),
+        name="calculate_total",
+        start_line=1,
+        end_line=20,
+        generation_history={"attempt_1": {"status": "failed"}, "attempt_2": {"status": "passed"}},
+    )
+    restored = CodeSegment.from_dict(seg.to_dict())
+    assert restored.generation_history == {"attempt_1": {"status": "failed"}, "attempt_2": {"status": "passed"}}
+
+
+def test_CodeSegment_def_to_dict_self__validation_errors_not_aliased():
+    # Bug: to_dict returns validation_errors by reference (not a copy), unlike missing_lines etc.
+    # Mutating the returned dict's validation_errors list mutates the original CodeSegment.
+    # Business expectation: to_dict should return independent copies to prevent aliasing.
+    seg = CodeSegment(
+        file=Path("src/test.py"),
+        name="calculate_total",
+        start_line=1,
+        end_line=20,
+        validation_errors=["error_1"],
+    )
+    d = seg.to_dict()
+    d["validation_errors"].append("injected_error")
+    assert seg.validation_errors == ["error_1"], "to_dict must not alias mutable fields"
+
+# === CodeSegment.def from_dict(cls, data: dict[str, Any]) ===
+import pytest
+from trinitycode.domain.models import CodeSegment
+
+
+def test_CodeSegment_def_from_dict_cls__data__dict_str__Any___ast_fallback_when_name_not_matched():
+    # 缺陷：当 source_code 含多个顶层定义且无一匹配 data["name"] 时，
+    # from_dict 错误地回退到 parsed.body[0]，把无关节点赋给 node。
+    # 业务期望：找不到匹配名称时 node 应为 None。
+    data = {
+        "file": "example.py",
+        "name": "target_func",
+        "start_line": 1,
+        "end_line": 5,
+        "source_code": "def other_func():\n    pass\n\ndef another():\n    pass\n",
+    }
+    seg = CodeSegment.from_dict(data)
+    assert seg.node is None, "node 应为 None，不应回退到不匹配的第一个定义"
+
+
+def test_CodeSegment_def_from_dict_cls__data__dict_str__Any___validation_errors_shared_reference():
+    # 缺陷：validation_errors 直接引用 data 中的 list 对象，未做拷贝。
+    # 业务期望：from_dict 返回的 CodeSegment 的 validation_errors 应独立于输入 dict。
+    original_errors = ["err1"]
+    data = {
+        "file": "example.py",
+        "name": "func",
+        "start_line": 1,
+        "end_line": 5,
+        "validation_errors": original_errors,
+    }
+    seg = CodeSegment.from_dict(data)
+    seg.validation_errors.append("err2")
+    assert original_errors == ["err1"], "输入 dict 的 validation_errors 不应被修改"
+
+
+def test_CodeSegment_def_from_dict_cls__data__dict_str__Any___generation_history_not_restored():
+    # 缺陷：from_dict 未从 data 中恢复 generation_history 字段，
+    # 导致反序列化后该字段始终为空 dict，丢失生成历史。
+    # 业务期望：data 中存在 generation_history 时应被还原。
+    data = {
+        "file": "example.py",
+        "name": "func",
+        "start_line": 1,
+        "end_line": 5,
+        "generation_history": {"attempt_1": {"status": "failed"}},
+    }
+    seg = CodeSegment.from_dict(data)
+    assert seg.generation_history == {"attempt_1": {"status": "failed"}}, \
+        "generation_history 应从 data 中恢复"
+
+# === CoverageReport ===
+import pytest
+from pathlib import Path
+from trinitycode.domain.models import CoverageReport
+
+
+def test_CoverageReport_overall_coverage_weighted_consistency():
+    # Bug: when total_branches==0, overall_coverage returns line_coverage directly,
+    # but the documented contract is a weighted average (0.6 line + 0.4 branch).
+    # Business expectation: 60*0.6 + 0*0.4 = 36.0, not 60.0.
+    r = CoverageReport(total_lines=100, covered_lines=60, total_branches=0)
+    assert r.line_coverage == 60.0
+    assert r.overall_coverage == 36.0
+
+
+def test_CoverageReport_rejects_outcome_sum_exceeding_run():
+    # Bug: missing invariant passed+failed+skipped <= tests_run.
+    # tests_run=5 with 3 passed + 3 failed is a self-contradictory report.
+    with pytest.raises(ValueError) as exc_info:
+        CoverageReport(tests_run=5, tests_passed=3, tests_failed=3)
+    assert exc_info.value is not None
+    assert "tests_run" in str(exc_info.value)
+
+
+def test_CoverageReport_rejects_passed_exceeding_run():
+    # Bug: missing invariant tests_passed <= tests_run.
+    # tests_run=2 with 3 passed is impossible.
+    with pytest.raises(ValueError) as exc_info:
+        CoverageReport(tests_run=2, tests_passed=3)
+    assert exc_info.value is not None
+    assert "tests_passed" in str(exc_info.value)
+
+
+def test_CoverageReport_coverage_and_success_rates_normal_path():
+    # Normal path: verify all computed properties return correct values.
+    r = CoverageReport(
+        total_lines=100, covered_lines=75,
+        total_branches=20, covered_branches=10,
+        tests_run=10, tests_passed=8, tests_failed=1, tests_skipped=1,
+    )
+    assert r.line_coverage == 75.0
+    assert r.branch_coverage == 50.0
+    assert r.overall_coverage == 75.0 * 0.6 + 50.0 * 0.4
+    assert r.success_rate == 80.0
+
+
+def test_CoverageReport_zero_division_guards():
+    # Boundary: zero totals must not raise ZeroDivisionError.
+    r = CoverageReport()
+    assert r.line_coverage == 0.0
+    assert r.branch_coverage == 0.0
+    assert r.overall_coverage == 0.0
+    assert r.success_rate == 0.0
+
+
+def test_CoverageReport_to_dict_serializes_all_fields():
+    # Verify to_dict produces correct serialization of all fields.
+    r = CoverageReport(
+        total_lines=10, covered_lines=5,
+        total_branches=4, covered_branches=2,
+        tests_run=2, tests_passed=2,
+        file_coverage={Path("src/a.py"): {"lines": 5}},
+    )
+    d = r.to_dict()
+    assert d["total_lines"] == 10
+    assert d["covered_lines"] == 5
+    assert d["file_coverage"] == {"src/a.py": {"lines": 5}}
+    assert d["line_coverage"] == 50.0
+    assert d["success_rate"] == 100.0
+    assert "T" in d["timestamp"]
+
+
+def test_CoverageReport_post_init_rejects_bool_and_negative():
+    # Invariant: bool is not a valid count, negatives and covered>total rejected.
+    with pytest.raises(ValueError) as exc_info:
+        CoverageReport(total_lines=True)
+    assert exc_info.value is not None
+    assert "total_lines" in str(exc_info.value)
+
+    with pytest.raises(ValueError) as exc_info:
+        CoverageReport(covered_lines=5, total_lines=3)
+    assert exc_info.value is not None
+    assert "covered_lines" in str(exc_info.value)
+
+    with pytest.raises(ValueError) as exc_info:
+        CoverageReport(tests_failed=-1)
+    assert exc_info.value is not None
+    assert "tests_failed" in str(exc_info.value)
+
+# === TestResult ===
+import pytest
+from trinitycode.domain.models import TestResult
+
+def test_TestResult_error_with_success_rejected():
+    # 缺陷：__post_init__ 只校验 failed>0 → success 必须为 False，
+    # 漏掉 error 非空 → success 必须为 False 的不变量（有错误即失败）
+    raised = False
+    try:
+        TestResult(test_file="a.py", function_name="fn", error="generation boom", success=True)
+    except ValueError as e:
+        raised = True
+        assert "error" in str(e).lower() or "success" in str(e).lower()
+    assert raised, "Expected ValueError for error+success=True but none was raised"
+
+def test_TestResult_success_requires_all_tests_passed():
+    # 缺陷：只校验 passed+failed <= test_count（上界），
+    # 漏掉下界不变量：success=True 且 failed=0 时 passed 必须等于 test_count
+    raised = False
+    try:
+        TestResult(test_file="a.py", function_name="fn", test_count=3, passed=1, failed=0, success=True)
+    except ValueError as e:
+        raised = True
+        assert "passed" in str(e).lower() or "test_count" in str(e).lower()
+    assert raised, "Expected ValueError for passed<test_count with success=True but none was raised"
+
+def test_TestResult_to_dict_and_has_new_coverage():
+    # 正常路径/边界：to_dict 必须完整输出全部 11 个字段且 timestamp 序列化为 isoformat 字符串；
+    # has_new_coverage 在 coverage=0.0 时为 False、coverage>0 时为 True
+    r = TestResult(test_file="a.py", function_name="fn", test_count=2, passed=2, coverage=12.5)
+    assert r.has_new_coverage is True
+
+    r0 = TestResult(test_file="a.py", function_name="fn", coverage=0.0)
+    assert r0.has_new_coverage is False
+
+    d = r.to_dict()
+    assert set(d.keys()) == {
+        "test_file", "function_name", "test_count", "passed", "failed",
+        "coverage", "success", "test_code", "error", "execution_time", "timestamp",
+    }
+    assert d["test_file"] == "a.py"
+    assert d["function_name"] == "fn"
+    assert d["test_count"] == 2
+    assert d["passed"] == 2
+    assert d["failed"] == 0
+    assert d["coverage"] == 12.5
+    assert d["success"] is True
+    assert d["test_code"] == ""
+    assert d["error"] is None
+    assert d["execution_time"] == 0.0
+    assert isinstance(d["timestamp"], str) and "T" in d["timestamp"]
+
+# === GenerationResult ===
+import pytest
+from trinitycode.domain.models import GenerationResult
+
+def test_GenerationResult_mutation_score_out_of_range():
+    # 缺陷：mutation_score 与 coverage 同为百分比指标，但 __post_init__ 未校验其范围
+    # 业务期望：mutation_score 越界（<0 或 >100）应抛 ValueError，与 coverage 校验一致
+    with pytest.raises(ValueError) as exc_info:
+        GenerationResult(mutation_score=150.0)
+    assert "mutation_score" in str(exc_info.value)
+
+def test_GenerationResult_negative_execution_time():
+    # 缺陷：execution_time 表示耗时，不应为负数，但 __post_init__ 未校验
+    # 业务期望：execution_time < 0 应抛 ValueError
+    with pytest.raises(ValueError) as exc_info:
+        GenerationResult(execution_time=-1.0)
+    assert "execution_time" in str(exc_info.value)
+
+def test_GenerationResult_properties_and_to_dict():
+    # 正常路径：验证 coverage_improvement、success_rate 计算及 to_dict 序列化
+    result = GenerationResult(
+        initial_coverage=40.0,
+        final_coverage=85.0,
+        mutation_score=90.0,
+        total_tests_generated=10,
+        total_tests_passed=8,
+        total_tests_failed=2,
+    )
+    assert result.coverage_improvement == 45.0
+    assert result.success_rate == 80.0
+    d = result.to_dict()
+    assert d["coverage_improvement"] == 45.0
+    assert d["success_rate"] == 80.0
+    assert d["mutation_score"] == 90.0
+    assert isinstance(d["timestamp"], str)
+
+# === DesignStyle ===
+import pytest
+from trinitycode.domain.models import DesignStyle, Paradigm, NamingConvention, ImportStyle, DocstringStyle, TestPattern
+
+def test_DesignStyle_to_dict_returns_sample_patterns_copy():
+    # Bug: to_dict returns sample_patterns by reference; mutating the returned dict corrupts internal state.
+    # Business invariant: to_dict should return a snapshot, not a live alias to internal mutable state.
+    obj = DesignStyle()
+    obj.sample_patterns = {"class": ["class Foo:"]}
+    d = obj.to_dict()
+    d["sample_patterns"]["class"].append("injected")
+    assert obj.sample_patterns == {"class": ["class Foo:"]}
+
+def test_DesignStyle_to_prompt_context_includes_naming_convention():
+    # Bug: to_prompt_context ignores naming_convention entirely despite it being a detected style.
+    # Business invariant: prompt context should reflect all detected styles, including naming convention.
+    obj = DesignStyle(
+        naming_convention=NamingConvention.SNAKE_CASE,
+        naming_confidence=0.95,
+    )
+    ctx = obj.to_prompt_context()
+    assert "snake" in ctx.lower() or "naming" in ctx.lower()
+
+def test_DesignStyle_to_prompt_context_includes_import_style():
+    # Bug: to_prompt_context ignores import_style entirely despite it being a detected style.
+    # Business invariant: prompt context should reflect all detected styles, including import style.
+    obj = DesignStyle(
+        import_style=ImportStyle.ABSOLUTE,
+        import_style_confidence=0.95,
+    )
+    ctx = obj.to_prompt_context()
+    assert "import" in ctx.lower()
+
+# === ComplexityMetrics ===
+import pytest
+from trinitycode.domain.models import ComplexityMetrics
+
+def test_ComplexityMetrics_combined_score_includes_halstead_volume():
+    # Bug: combined_score ignores halstead_volume, a validated numeric metric — "combined" should include all metrics
+    base = ComplexityMetrics(cyclomatic=10, cognitive=10, halstead_difficulty=10, maintainability_index=50)
+    with_vol = ComplexityMetrics(cyclomatic=10, cognitive=10, halstead_difficulty=10, maintainability_index=50, halstead_volume=1000.0)
+    assert base.combined_score != with_vol.combined_score
+
+def test_ComplexityMetrics_combined_score_includes_lines_of_code():
+    # Bug: combined_score ignores lines_of_code, a validated numeric metric — "combined" should include all metrics
+    base = ComplexityMetrics(cyclomatic=10, cognitive=10, halstead_difficulty=10, maintainability_index=50)
+    with_loc = ComplexityMetrics(cyclomatic=10, cognitive=10, halstead_difficulty=10, maintainability_index=50, lines_of_code=100)
+    assert base.combined_score != with_loc.combined_score
+
+def test_ComplexityMetrics_rejects_negative_cyclomatic():
+    # Bug: __post_init__ validation may not execute if @dataclass decorator is missing
+    with pytest.raises(ValueError) as exc_info:
+        ComplexityMetrics(cyclomatic=-1)
+    assert "cyclomatic must be >= 0" in str(exc_info.value)
+    assert exc_info.value.args[0] == "cyclomatic must be >= 0, got -1"

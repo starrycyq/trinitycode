@@ -31,11 +31,18 @@ logger = logging.getLogger(__name__)
 SUPPORTED_LANGUAGES = {"python", "javascript", "typescript", "rust", "go", "java", "zig"}
 
 
-def pick_execution_tier(info: FileInfo, intensity: str = DEFAULT_INTENSITY) -> str:
-    """执行档位（quick/standard/deep/coverage）——按复杂度分档，用户强度是下限。
+def pick_execution_tier(info: FileInfo, intensity: str | None = None) -> str:
+    """执行档位（quick/standard/deep/coverage）——按复杂度分档，显式强度是下限。
 
     单一来源：audit_one（决定执行规格）与 audit_runner（决定超时保底）共用，
     避免两处各写一份阈值漂移。
+
+    intensity 是**下限（floor）不是覆盖**——永不把复杂度档位往下降：
+    - coverage（最高档）不被任何强度降级
+    - deep 抬 quick/standard，但不降 coverage
+    - standard 抬 quick，但不降 standard/deep/coverage
+    - coverage 抬一切（用户显式 coverage = 全 coverage）
+    - intensity=None（默认）= 纯复杂度分档——不 floor（quick 档可达）
     """
     max_cx = max((f.get("complexity") or 0) for f in info.functions) if info.functions else 0
     if max_cx > 25:
@@ -46,8 +53,12 @@ def pick_execution_tier(info: FileInfo, intensity: str = DEFAULT_INTENSITY) -> s
         tier = "standard"
     else:
         tier = "quick"
-    if intensity == "deep":
-        tier = "deep"  # 用户下限：显式 deep 全 deep
+    # 显式强度是下限——低于它的档位抬到强度值，高档位不动（不降级）
+    if intensity is not None and info.functions:
+        tier_rank = {"quick": 0, "standard": 1, "deep": 2, "coverage": 3}
+        floor = tier_rank.get(intensity, 0)
+        if floor and tier_rank[tier] < floor:
+            tier = intensity
     return tier
 
 
@@ -143,7 +154,14 @@ def _merge_reports(reports: list[TestReport], fallback: FileInfo) -> TestReport:
             file=fallback.path, language=fallback.language,
             strategy="chunk", skipped=True, skip_reason="分块后无可测内容",
         )
+    # 错误全部保留（join）——分块各报不同的错，只留第一个会丢信息
     errors = [r.error for r in reports if r.error]
+    # 覆盖率按 functions_tested 加权平均——max() 会高估（小块高覆盖拉高整体）
+    total_tested = sum(r.functions_tested for r in reports)
+    if total_tested > 0:
+        coverage = sum(r.coverage * r.functions_tested for r in reports) / total_tested
+    else:
+        coverage = max((r.coverage for r in reports), default=0.0)
     return TestReport(
         file=fallback.path,
         language=fallback.language,
@@ -151,10 +169,15 @@ def _merge_reports(reports: list[TestReport], fallback: FileInfo) -> TestReport:
         functions_tested=sum(r.functions_tested for r in reports),
         tests_passed=sum(r.tests_passed for r in reports),
         tests_failed=sum(r.tests_failed for r in reports),
-        coverage=max((r.coverage for r in reports), default=0.0),
-        error=errors[0] if errors else "",
+        coverage=coverage,
+        error="; ".join(errors),
         skipped=all(r.skipped for r in reports),
-        skip_reason=next((r.skip_reason for r in reports if r.skip_reason), ""),
+        # skip_reason 只在整体 skipped 时才有意义——部分跳过不携带（状态一致）
+        skip_reason=(
+            "; ".join(r.skip_reason for r in reports if r.skip_reason)
+            if all(r.skipped for r in reports)
+            else ""
+        ),
     )
 
 
@@ -163,7 +186,7 @@ async def audit_one(
     llm_adapter,
     max_tokens: int = 4000,
     cycle_members: list[str] | None = None,
-    intensity: str = DEFAULT_INTENSITY,
+    intensity: str | None = None,
     done_objects: set[str] | None = None,
     skip_prefilter: bool = False,
     chain_context: dict[str, dict[str, str]] | None = None,
