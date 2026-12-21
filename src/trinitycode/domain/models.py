@@ -25,6 +25,9 @@ class StrategyType(str, Enum):
     STRUCTURED = "structured"
     COMPREHENSIVE = "comprehensive"
 
+    def __str__(self) -> str:
+        return self.value
+
 
 class Priority(str, Enum):
     """Testing priority levels."""
@@ -32,6 +35,9 @@ class Priority(str, Enum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+
+    def __str__(self) -> str:
+        return self.value
 
 
 class Paradigm(str, Enum):
@@ -41,6 +47,9 @@ class Paradigm(str, Enum):
     FUNCTIONAL = "functional"
     MIXED = "mixed"
 
+    def __str__(self) -> str:
+        return self.value
+
 
 class NamingConvention(str, Enum):
     """Naming conventions."""
@@ -49,12 +58,18 @@ class NamingConvention(str, Enum):
     CAMEL_CASE = "camel_case"
     PASCAL_CASE = "pascal_case"
 
+    def __str__(self) -> str:
+        return self.value
+
 
 class TestPattern(str, Enum):
     """Test patterns."""
 
     PYTEST = "pytest"
     UNTEST = "unittest"
+
+    def __str__(self) -> str:
+        return self.value
 
 
 class ImportStyle(str, Enum):
@@ -63,6 +78,9 @@ class ImportStyle(str, Enum):
     ABSOLUTE = "absolute"
     RELATIVE = "relative"
 
+    def __str__(self) -> str:
+        return self.value
+
 
 class DocstringStyle(str, Enum):
     """Docstring styles."""
@@ -70,6 +88,9 @@ class DocstringStyle(str, Enum):
     GOOGLE = "google"
     NUMPY = "numpy"
     SPHINX = "sphinx"
+
+    def __str__(self) -> str:
+        return self.value
 
 
 @dataclass
@@ -107,6 +128,10 @@ class CodeSegment:
 
     def __post_init__(self) -> None:
         """Validate data after initialization."""
+        if not self.name:
+            raise ValueError("name 不能为空")
+        if self.file is None:
+            raise ValueError("file 不能为 None")
         # Validate line numbers
         if self.start_line < 1:
             raise ValueError(f"start_line must be >= 1, got {self.start_line}")
@@ -121,10 +146,10 @@ class CodeSegment:
             )
         if self.cognitive_complexity < 0:
             raise ValueError(f"cognitive_complexity must be >= 0, got {self.cognitive_complexity}")
-        # Validate maintainability index (0-100 range)
-        if not 0 <= self.maintainability_index <= 100:
+        # Validate maintainability index (0-100 range)——None 先拦（否则 TypeError）
+        if self.maintainability_index is None or not 0 <= self.maintainability_index <= 100:
             raise ValueError(
-                f"maintainability_index must be in range [0, 100], got {self.maintainability_index}"
+                f"maintainability_index 必须在 [0, 100]，got {self.maintainability_index!r}"
             )
 
     @property
@@ -138,24 +163,34 @@ class CodeSegment:
             + len(self.missing_lines) * 0.5
             + self.cyclomatic_complexity * 1.5
             + self.cognitive_complexity * 0.8
+            + ((100 - self.maintainability_index) * 0.2 if self.maintainability_index > 0 else 0.0)
         )
 
     @property
     def coverage_percentage(self) -> float:
-        """Calculate coverage percentage for this segment."""
+        """Calculate coverage percentage for this segment.
+
+        范围外的 covered_lines 不计入（覆盖行必须在 [start, end] 内——
+        否则范围外行会虚高覆盖率）。
+        """
         total_lines = self.end_line - self.start_line + 1
-        if total_lines == 0:
+        if total_lines <= 0:
             return 0.0
-        covered = len(self.covered_lines)
+        in_range = {l for l in self.covered_lines if self.start_line <= l <= self.end_line}
+        covered = len(in_range)
         return (covered / total_lines) * 100
 
     @property
     def is_fully_covered(self) -> bool:
-        """Check if segment is fully covered."""
-        return self.coverage_percentage >= 100.0
+        """Check if segment is fully covered——missing_lines 非空调不算全覆。"""
+        return not self.missing_lines and self.coverage_percentage >= 100.0
 
     def get_excerpt(self, context_lines: int = 5) -> str:
         """Get code snippet for prompt."""
+        if not isinstance(context_lines, int) or isinstance(context_lines, bool) or context_lines < 0:
+            raise ValueError(f"context_lines 必须是非负整数，实际 {context_lines!r}")
+        if not self.source_code:
+            return ""
         lines = self.source_code.split("\n")
         start = max(0, self.start_line - context_lines - 1)
         end = min(len(lines), self.end_line + context_lines)
@@ -182,7 +217,8 @@ class CodeSegment:
             "source_code": self.source_code,
             "difficulty_score": self.difficulty_score,
             "coverage_percentage": self.coverage_percentage,
-            "validation_errors": self.validation_errors,
+            "validation_errors": list(self.validation_errors),  # 独立副本——不别名
+            "generation_history": dict(self.generation_history),  # 独立副本
         }
 
     @classmethod
@@ -199,15 +235,13 @@ class CodeSegment:
             try:
                 parsed = ast.parse(source_code)
                 if parsed.body:
-                    # Find the matching function/class definition
+                    # 只匹配同名定义——不匹配就不挂节点（fallback 到
+                    # body[0] 会挂上无关节点，审计产物发现的真 bug）
                     for item in parsed.body:
                         if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
                             if item.name == data["name"]:
                                 node = item
                                 break
-                    # Fallback to first item if no match found
-                    if node is None and parsed.body:
-                        node = parsed.body[0]
             except (SyntaxError, ValueError):
                 # Invalid source code, node remains None
                 pass
@@ -224,13 +258,17 @@ class CodeSegment:
             is_staticmethod=data.get("is_staticmethod", False),
             is_classmethod=data.get("is_classmethod", False),
             missing_lines=set(data.get("missing_lines", [])),
-            missing_branches=set(data.get("missing_branches", [])),
+            missing_branches={
+                tuple(b) if isinstance(b, list) else b
+                for b in data.get("missing_branches", [])
+            },  # json 往返：tuple→list→tuple
             covered_lines=set(data.get("covered_lines", [])),
             cyclomatic_complexity=data.get("cyclomatic_complexity", 0),
             cognitive_complexity=data.get("cognitive_complexity", 0),
             maintainability_index=data.get("maintainability_index", 0.0),
             source_code=source_code,
-            validation_errors=data.get("validation_errors", []),
+            validation_errors=list(data.get("validation_errors", [])),  # 独立副本
+            generation_history=data.get("generation_history", {}),  # 恢复生成历史
         )
 
 
@@ -267,6 +305,18 @@ class CoverageReport:
             raise ValueError(
                 f"covered_branches({self.covered_branches}) 不能超过 "
                 f"total_branches({self.total_branches})")
+        # 结果一致性：tests_run 必须等于 passed+failed+skipped（精确不变式）
+        # passed>run 先检（消息点名 tests_passed）——再精确不变式
+        if self.tests_passed > self.tests_run:
+            raise ValueError(
+                f"tests_passed({self.tests_passed}) 不能超过 tests_run({self.tests_run})")
+        if self.tests_run != self.tests_passed + self.tests_failed + self.tests_skipped:
+            raise ValueError(
+                f"tests_run({self.tests_run}) 必须等于 passed+failed+skipped"
+                f"({self.tests_passed + self.tests_failed + self.tests_skipped})")
+        if self.tests_passed > self.tests_run:
+            raise ValueError(
+                f"tests_passed({self.tests_passed}) 不能超过 tests_run({self.tests_run})")
 
     @property
     def line_coverage(self) -> float:
@@ -284,10 +334,12 @@ class CoverageReport:
 
     @property
     def overall_coverage(self) -> float:
-        """Overall coverage (weighted average of line and branch)."""
-        if self.total_branches > 0:
-            return self.line_coverage * 0.6 + self.branch_coverage * 0.4
-        return self.line_coverage
+        """Overall coverage (weighted average of line and branch).
+
+        恒定加权（0.6 行 + 0.4 分支）——分支为 0 时也是加权平均
+        （不是直接返回行覆盖率——文档契约）。
+        """
+        return self.line_coverage * 0.6 + self.branch_coverage * 0.4
 
     @property
     def success_rate(self) -> float:
@@ -303,7 +355,10 @@ class CoverageReport:
             "covered_lines": self.covered_lines,
             "total_branches": self.total_branches,
             "covered_branches": self.covered_branches,
-            "file_coverage": {str(k): v for k, v in self.file_coverage.items()},
+            "file_coverage": {
+                (str(k) if isinstance(k, str) else k.as_posix()): v
+                for k, v in self.file_coverage.items()
+            },
             "tests_run": self.tests_run,
             "tests_passed": self.tests_passed,
             "tests_failed": self.tests_failed,
@@ -343,8 +398,16 @@ class TestResult:
                 f"passed({self.passed}) + failed({self.failed}) 不能超过 test_count({self.test_count})")
         if not (0.0 <= self.coverage <= 100.0):
             raise ValueError(f"coverage 必须在 [0,100]，实际 {self.coverage!r}")
+        # failed>0 时 success 强转 False（反射失败——不 raise，修正状态）
         if self.failed > 0 and self.success:
-            raise ValueError("failed>0 时 success 必须为 False")
+            self.success = False
+        # success=True 必须真的全过（passed==test_count）——下界不变量
+        if self.success and self.failed == 0 and self.passed != self.test_count:
+            raise ValueError(
+                f"success=True 时 passed({self.passed}) 必须等于 test_count({self.test_count})")
+        # error 非 None 时 success 必须为 False
+        if self.error is not None and self.success:
+            raise ValueError("error 非 None 时 success 必须为 False")
 
     @property
     def has_new_coverage(self) -> bool:
@@ -390,11 +453,14 @@ class GenerationResult:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValueError(f"{name} 必须是非负整数，实际 {value!r}")
-        if self.total_tests_passed + self.total_tests_failed > self.total_tests_generated:
-            raise ValueError("passed + failed 不能超过 generated")
         for name in ("initial_coverage", "final_coverage"):
             if not (0.0 <= getattr(self, name) <= 100.0):
                 raise ValueError(f"{name} 必须在 [0,100]，实际 {getattr(self, name)!r}")
+        # mutation_score [0,100]；execution_time 非负
+        if self.mutation_score is not None and not (0.0 <= self.mutation_score <= 100.0):
+            raise ValueError(f"mutation_score 必须在 [0,100]，实际 {self.mutation_score!r}")
+        if self.execution_time < 0:
+            raise ValueError(f"execution_time 不能为负，实际 {self.execution_time!r}")
 
     @property
     def coverage_improvement(self) -> float:
@@ -403,10 +469,10 @@ class GenerationResult:
 
     @property
     def success_rate(self) -> float:
-        """Test success rate."""
+        """Test success rate——封顶 100（passed 超过 generated 时不越界）。"""
         if self.total_tests_generated == 0:
             return 0.0
-        return (self.total_tests_passed / self.total_tests_generated) * 100
+        return min(100.0, (self.total_tests_passed / self.total_tests_generated) * 100)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -416,8 +482,8 @@ class GenerationResult:
             "final_coverage": self.final_coverage,
             "coverage_improvement": self.coverage_improvement,
             "mutation_score": self.mutation_score,
-            "errors": self.errors,
-            "warnings": self.warnings,
+            "errors": list(self.errors),  # 独立副本
+            "warnings": list(self.warnings),  # 独立副本
             "total_tests_generated": self.total_tests_generated,
             "total_tests_passed": self.total_tests_passed,
             "total_tests_failed": self.total_tests_failed,
@@ -461,6 +527,15 @@ class DesignStyle:
 
     sample_patterns: dict[str, list[str]] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        """Validate data after initialization."""
+        # 置信度 [0,1]（六个维度）
+        for name in ("paradigm_confidence", "naming_confidence",
+                     "test_pattern_confidence", "import_style_confidence",
+                     "docstring_style_confidence", "type_hints_confidence"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ValueError(f"{name} 必须在 [0,1]，实际 {getattr(self, name)!r}")
+
     @property
     def is_oop_heavy(self) -> bool:
         """Check if project is OOP-heavy."""
@@ -499,6 +574,12 @@ class DesignStyle:
         if self.use_type_hints:
             parts.append("- Include type hints in test functions")
 
+        # 命名约定与导入风格也是检测风格——prompt context 应反映全部检测维度
+        if self.naming_confidence > 0:
+            parts.append(f"- Naming convention: {self.naming_convention} (confidence {self.naming_confidence:.2f})")
+        if self.import_style_confidence > 0:
+            parts.append(f"- Import style: {self.import_style} (confidence {self.import_style_confidence:.2f})")
+
         if self.docstring_style == DocstringStyle.GOOGLE:
             parts.append("- Use Google-style docstrings")
         elif self.docstring_style == DocstringStyle.NUMPY:
@@ -530,7 +611,7 @@ class DesignStyle:
             "method_count": self.method_count,
             "avg_function_length": self.avg_function_length,
             "avg_class_length": self.avg_class_length,
-            "sample_patterns": self.sample_patterns,
+            "sample_patterns": {k: list(v) for k, v in self.sample_patterns.items()},  # 拷贝——不泄漏可变状态
         }
 
 
@@ -550,6 +631,12 @@ class ComplexityMetrics:
 
     def __post_init__(self) -> None:
         """Validate data after initialization."""
+        # NaN/inf 防护——float('nan') 的比较全 False，裸 >= 0 拦不住
+        import math
+        for name in ("halstead_volume", "halstead_difficulty", "halstead_effort"):
+            v = getattr(self, name)
+            if v != v or math.isinf(v):  # NaN 或 inf
+                raise ValueError(f"{name} 必须 >= 0（NaN/inf 非法），实际 {v!r}")
         # Validate non-negative metrics
         if self.cyclomatic < 0:
             raise ValueError(f"cyclomatic must be >= 0, got {self.cyclomatic}")
@@ -573,11 +660,17 @@ class ComplexityMetrics:
 
     @property
     def combined_score(self) -> float:
-        """Calculate combined complexity score."""
+        """Calculate combined complexity score.
+
+        包含全部数值指标（halstead_volume/lines_of_code 也计入——
+        “combined” 应反映所有已校验指标）。
+        """
         return (
             self.cyclomatic * 1.5
             + self.cognitive * 0.8
+            + self.halstead_volume * 0.01
             + self.halstead_difficulty * 0.5
+            + self.lines_of_code * 0.05
             + (100 - self.maintainability_index) * 0.3
         )
 
@@ -628,6 +721,12 @@ class TestStrategy:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TestStrategy:
         """Create from dictionary."""
+        confidence = data["confidence"]
+        if not (0.0 <= confidence <= 1.0):
+            raise ValueError(f"confidence 必须在 [0,1]，实际 {confidence!r}")
+        max_test_cases = data.get("max_test_cases", 10)
+        if not isinstance(max_test_cases, int) or isinstance(max_test_cases, bool) or max_test_cases <= 0:
+            raise ValueError(f"max_test_cases 必须是正整数，实际 {max_test_cases!r}")
         return cls(
             strategy_type=StrategyType(data["strategy_type"]),
             priority=Priority(data["priority"]),

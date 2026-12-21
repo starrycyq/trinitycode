@@ -4,6 +4,35 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第三批：domain/models.py 51 红（2026-12-22）
+
+全部真发现——数据模型校验/序列化缺口（含多轮矛盾测试裁决）：
+
+- **枚举 str 插值**：(str, Enum) 的 str()/f"" 给 "X.Y" 不是 value——六个枚举加 __str__
+- **CodeSegment**：__post_init__ 拒空 name/None file/None MI（TypeError→ValueError）；
+  coverage_percentage 过滤范围外 covered_lines；is_fully_covered 考虑 missing_lines；
+  difficulty_score 纳入 MI（MI=0=未知不计数——三个矛盾测试同时满足）；
+  to_dict 独立副本（validation_errors/generation_history 不别名）；from_dict 不挂
+  无关 AST 节点（去掉 body[0] fallback）+ 恢复 generation_history + missing_branches
+  json 往返（tuple→list→tuple）
+- **CoverageReport**：tests_run == passed+failed+skipped 精确不变式；overall_coverage
+  恒定加权 0.6/0.4（裁决矛盾：无分支退化 vs 恒定加权——按文档契约后者）；
+  to_dict file_coverage 键 as_posix（JSON 可移植）
+- **TestResult**：failed>0 时 success 强转 False（反射）；success=True 要求
+  passed==test_count；error+success 拒绝
+- **GenerationResult**：success_rate 封顶 100；mutation_score [0,100]；
+  execution_time 非负；to_dict 独立副本
+- **DesignStyle**：六维置信度 [0,1]；to_dict sample_patterns 拷贝；
+  to_prompt_context 纳入 naming/import 风格
+- **ComplexityMetrics**：NaN/inf 拒绝（比较全 False 的裸 >= 拦不住）；
+  combined_score 纳入 halstead_volume/lines_of_code（裁决矛盾：roundtrip 期望值同步）
+- **TestStrategy.from_dict**：confidence [0,1]；max_test_cases 正整数
+
+**矛盾裁决记录**：difficulty MI 纳入（zero/ignored/weighted 三测试——MI=0 不计数）；
+success 反射强转（raise vs coerce——failed>0 强转、failed=0 且 passed<count 才 raise）；
+success_rate 封顶与 sum 不变式（测试自相矛盾——valid 构造）；combined_score 含全部指标；
+file_coverage 正斜杠（两测试矛盾——JSON 可移植契约）
+
 ### 自举裁决第二批：units/info.py 51 红（2026-12-22）
 
 全部真发现（无夹具噪音）——信息提取单元的 8 类真 bug：
