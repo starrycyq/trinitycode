@@ -9,11 +9,19 @@ This module provides a simple 3-step wizard:
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 from typing import Any
 
 from trinitycode.core.file_security import SecureFileOperations
+
+
+def _unquote(value: str) -> str:
+    """去掉 .env 值的首尾成对引号（KEY=\"value\" → value）。"""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        return value[1:-1]
+    return value
 
 
 class SimpleConfigWizard:
@@ -27,7 +35,7 @@ class SimpleConfigWizard:
         """
         self.config_dir = config_dir or Path.cwd() / ".trinitycode"
         self.config_file = self.config_dir / "config.json"
-        self.env_file = Path.cwd() / ".env"
+        self.env_file = self.config_dir / ".env"  # .env 与 config.json 同置于 config_dir
 
     def run(self) -> dict[str, Any]:
         """Run the simplified configuration wizard.
@@ -85,6 +93,9 @@ class SimpleConfigWizard:
             api_url = input("接口地址: ").strip()
 
         api_key = input("API Key: ").strip()
+        while not api_key:
+            print("  API Key 不能为空")
+            api_key = input("API Key: ").strip()
 
         model = input("模型名: ").strip()
         while not model:
@@ -105,12 +116,15 @@ class SimpleConfigWizard:
             model = None
             for line in content.split("\n"):
                 line = line.strip()
+                # export 前缀容错（export KEY=value）
+                if line.startswith("export "):
+                    line = line[len("export "):].strip()
                 if line.startswith("TRINITYCODE_API_URL="):
-                    api_url = line.split("=", 1)[1].strip()
+                    api_url = _unquote(line.split("=", 1)[1].strip())
                 elif line.startswith("TRINITYCODE_API_KEY="):
-                    api_key = line.split("=", 1)[1].strip()
+                    api_key = _unquote(line.split("=", 1)[1].strip())
                 elif line.startswith("TRINITYCODE_MODEL="):
-                    model = line.split("=", 1)[1].strip()
+                    model = _unquote(line.split("=", 1)[1].strip())
 
             if api_url and api_key and model:
                 return {"api_url": api_url, "api_key": api_key, "model": model}
@@ -140,17 +154,26 @@ class SimpleConfigWizard:
                 print(f"✓ 使用当前目录: {project_path}")
                 break
             elif choice == "2":
-                path_input = input("请输入项目路径: ").strip()
-                project_path = Path(path_input)
-                if not project_path.exists():
-                    print("路径不存在，请重新输入")
-                    continue
-                print(f"✓ 使用目录: {project_path}")
+                # 内循环重问路径（空/不存在/非目录），不回主菜单
+                while True:
+                    path_input = input("请输入项目路径: ").strip()
+                    if not path_input:
+                        print("路径不能为空，请重新输入")
+                        continue
+                    project_path = Path(path_input)
+                    if not project_path.exists() or not project_path.is_dir():
+                        print("路径不存在或不是目录，请重新输入")
+                        continue
+                    print(f"✓ 使用目录: {project_path}")
+                    break
                 break
             elif choice == "3":
-                project_path = Path.cwd()
-                print(f"✓ 测试 TrinityCode 自身: {project_path}")
-                break
+                # TrinityCode 包目录（不是 cwd——与选项1区分）
+                package_dir = os.path.dirname(
+                    os.path.dirname(os.path.abspath(__file__))
+                )
+                print(f"✓ 测试 TrinityCode 自身: {package_dir}")
+                return package_dir
             else:
                 print("无效选择，请输入 1-3")
 
@@ -171,7 +194,10 @@ class SimpleConfigWizard:
         print("  [3] 高覆盖率 (追求最高覆盖率，适合关键模块)")
 
         while True:
-            choice = input("\n请选择 [1-3]: ").strip()
+            try:
+                choice = input("\n请选择 [1-3]: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return "quick"  # 非交互/中断场景优雅退出（默认 quick）
             if choice == "1":
                 mode = "quick"
                 break
@@ -247,9 +273,10 @@ class SimpleConfigWizard:
         if api_key:
             env_lines.append(f"TRINITYCODE_API_KEY={api_key}")
 
-        # Add preset configuration
+        # Add preset configuration（全部字段统一落盘，含 mutation 开关 + test_mode）
         env_lines.append("")
         env_lines.append("# Test Configuration")
+        env_lines.append(f"TRINITYCODE_TEST_MODE={test_mode}")
         env_lines.append(f"TRINITYCODE_TARGET_COVERAGE={preset_config['target_coverage']}")
         env_lines.append(f"TRINITYCODE_MAX_TEST_CASES={preset_config['max_test_cases']}")
         env_lines.append(
@@ -257,6 +284,9 @@ class SimpleConfigWizard:
         )
         env_lines.append(
             f"TRINITYCODE_INCLUDE_PROPERTY_BASED={str(preset_config['include_property_based']).lower()}"
+        )
+        env_lines.append(
+            f"TRINITYCODE_INCLUDE_MUTATION_TESTING={str(preset_config['include_mutation_testing']).lower()}"
         )
         env_lines.append(f"TRINITYCODE_VALIDATE_TESTS={str(preset_config['validate_tests']).lower()}")
         env_lines.append(f"TRINITYCODE_VERBOSE={str(preset_config['verbose']).lower()}")
@@ -290,6 +320,7 @@ class SimpleConfigWizard:
                 "max_test_cases": 5,
                 "include_boundary_tests": False,
                 "include_property_based": False,
+                "include_mutation_testing": False,
                 "validate_tests": True,
                 "verbose": False,
             },
@@ -298,6 +329,7 @@ class SimpleConfigWizard:
                 "max_test_cases": 15,
                 "include_boundary_tests": True,
                 "include_property_based": True,
+                "include_mutation_testing": False,
                 "validate_tests": True,
                 "verbose": True,
             },
@@ -331,27 +363,32 @@ class SimpleConfigWizard:
         print(f"  python -m trinitycode generate {config.get('project_path', '')}")
         print("\n或者使用预设：")
         print(
-            f"  python -m trinitycode generate {config['project_path']} "
-            f"--preset {config['test_mode']}"
+            f"  python -m trinitycode generate {config.get('project_path', '')} "
+            f"--preset {config.get('test_mode', '')}"
         )
         print("\n" + "=" * 60 + "\n")
 
     def has_config(self) -> bool:
         """Check if configuration exists.
 
-        Returns:
-            True if configuration exists
+        只认有效 config.json（与 load_config 一致）——空文件/损坏 JSON/无关 .env 不误报。
         """
-        return self.config_file.exists() or self.env_file.exists()
+        return self.load_config() is not None
 
     def load_config(self) -> dict[str, Any] | None:
         """Load existing configuration.
 
         Returns:
-            Configuration dictionary or None if not found
+            Configuration dictionary or None if not found / invalid
         """
         if not self.config_file.exists():
             return None
 
-        with open(self.config_file, encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(self.config_file, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        return data

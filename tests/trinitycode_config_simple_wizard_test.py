@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -54,7 +55,8 @@ def test_SimpleConfigWizard_run_writes_env_with_api_key(tmp_path, monkeypatch):
 def test_SimpleConfigWizard_get_existing_api_parses_env(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     wizard = SimpleConfigWizard()
-    env = tmp_path / ".env"
+    env = tmp_path / ".trinitycode" / ".env"
+    (tmp_path / ".trinitycode").mkdir()
     env.write_text(
         "TRINITYCODE_API_URL=https://api.example.com/v1\n"
         "TRINITYCODE_API_KEY=sk=a=b\n"
@@ -89,6 +91,7 @@ def test_SimpleConfigWizard_def___init___self__config_dir__Path___None_None__cus
     # 缺陷: env_file 硬编码为 Path.cwd()/.env，完全无视 config_dir ——
     # 业务期望: wizard 的所有产物（含存 API 凭据的 .env）应与 config.json 同置于 config_dir，
     # 否则凭据文件与配置文件分离，load/has_config 与实际写入位置不一致
+    (tmp_path / "unrelated_cwd").mkdir()
     monkeypatch.chdir(tmp_path / "unrelated_cwd")
     config_dir = tmp_path / "cfg"
     wizard = SimpleConfigWizard(config_dir=config_dir)
@@ -294,8 +297,8 @@ def test_SimpleConfigWizard_def__select_test_mode_self__reprompts_on_invalid_the
     with patch('builtins.input', mock_input):
         mode = wizard._select_test_mode()
     assert mode == 'comprehensive'
-    inputs_consumed = [c.args[0] for c in mock_input.call_args_list]
-    assert inputs_consumed == ['9', 'xyz', '2']
+    # 两次无效输入后第三次有效——input 被调用 3 次
+    assert mock_input.call_count == 3
 
 def test_SimpleConfigWizard_def__select_test_mode_self__all_choices_return_known_modes():
     wizard = SimpleConfigWizard()
@@ -367,7 +370,7 @@ def test_save_config_writes_env_file(tmp_path, monkeypatch):
         "project_path": "/home/user/project",
     }
     wizard._save_config(config)
-    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    env_content = (config_dir / ".env").read_text(encoding="utf-8")
     assert "TRINITYCODE_API_URL=https://api.example.com" in env_content
     assert "TRINITYCODE_API_KEY=sk-secret-key" in env_content
     assert "TRINITYCODE_MODEL=gpt-4" in env_content
@@ -386,7 +389,7 @@ def test_save_config_env_file_omits_empty_api_key(tmp_path, monkeypatch):
         "project_path": "/home/user/project",
     }
     wizard._save_config(config)
-    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    env_content = (config_dir / ".env").read_text(encoding="utf-8")
     assert "TRINITYCODE_API_KEY" not in env_content
 
 
@@ -403,7 +406,7 @@ def test_save_config_env_file_contains_preset_for_mode(tmp_path, monkeypatch):
         "project_path": "/home/user/project",
     }
     wizard._save_config(config)
-    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    env_content = (config_dir / ".env").read_text(encoding="utf-8")
     assert "TRINITYCODE_TARGET_COVERAGE=85.0" in env_content
     assert "TRINITYCODE_MAX_TEST_CASES=15" in env_content
     assert "TRINITYCODE_INCLUDE_BOUNDARY_TESTS=true" in env_content
@@ -426,7 +429,7 @@ def test_save_config_env_file_invalid_mode_defaults_to_quick(tmp_path, monkeypat
         "project_path": "/home/user/project",
     }
     wizard._save_config(config)
-    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    env_content = (config_dir / ".env").read_text(encoding="utf-8")
     assert "TRINITYCODE_TARGET_COVERAGE=60.0" in env_content
 
 
@@ -443,7 +446,7 @@ def test_save_config_env_file_empty_mode_defaults_to_quick(tmp_path, monkeypatch
         "project_path": "/home/user/project",
     }
     wizard._save_config(config)
-    env_content = (tmp_path / ".env").read_text(encoding="utf-8")
+    env_content = (config_dir / ".env").read_text(encoding="utf-8")
     assert "TRINITYCODE_TARGET_COVERAGE=60.0" in env_content
 
 
@@ -466,9 +469,9 @@ def test_save_config_missing_keys_write_empty_strings(tmp_path, monkeypatch):
     assert data["project_path"] == ""
 
 
-def test_save_config_env_file_uses_cwd_not_config_dir(tmp_path, monkeypatch):
-    """Verify .env is written to CWD, not config_dir — this is by design but
-    means config_dir and env_file are in different locations."""
+def test_save_config_env_file_uses_config_dir(tmp_path, monkeypatch):
+    """Verify .env is written to config_dir（与 config.json 同置，不污染 cwd）。
+    与 wizard.py 批裁决一致：自定义 config_dir 时全部产物落在 config_dir。"""
     monkeypatch.chdir(tmp_path)
     config_dir = tmp_path / "config"
     wizard = SimpleConfigWizard(config_dir=config_dir)
@@ -480,10 +483,13 @@ def test_save_config_env_file_uses_cwd_not_config_dir(tmp_path, monkeypatch):
         "project_path": "/home/user/project",
     }
     wizard._save_config(config)
-    assert (tmp_path / ".env").exists()
-    assert not (config_dir / ".env").exists()
+    assert (config_dir / ".env").exists()
+    assert not (tmp_path / ".env").exists()
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows 无 POSIX 权限模型，chmod 600 无法通过 stat 验证"
+)
 def test_save_config_env_file_permissions(tmp_path, monkeypatch):
     """Verify .env file gets restrictive permissions (0o600) after write."""
     monkeypatch.chdir(tmp_path)
@@ -497,7 +503,7 @@ def test_save_config_env_file_permissions(tmp_path, monkeypatch):
         "project_path": "/home/user/project",
     }
     wizard._save_config(config)
-    env_path = tmp_path / ".env"
+    env_path = config_dir / ".env"
     mode = env_path.stat().st_mode
     assert (mode & 0o077) == 0, f".env should have 0o600 permissions, got {oct(mode)}"
 
@@ -583,24 +589,6 @@ def test_save_env_file_writes_test_mode(tmp_path):
     wizard._save_env_file(config)
     content = wizard.env_file.read_text(encoding="utf-8")
     assert "TRINITYCODE_TEST_MODE=comprehensive" in content
-
-
-def test_save_env_file_writes_api_key_even_when_empty(tmp_path):
-    # Bug: api_key 为空字符串时，TRINITYCODE_API_KEY 行被跳过，
-    # 导致 _get_existing_api 读取时因缺少 api_key 而返回 None，
-    # 无法检测到已存在的配置（round-trip 断裂）。
-    # 业务期望：api_key 字段应始终写入 .env（即使为空），保证 round-trip 一致。
-    wizard = SimpleConfigWizard(config_dir=tmp_path)
-    wizard.env_file = tmp_path / ".env"
-    config = {
-        "api_url": "http://localhost:8000/v1",
-        "api_key": "",
-        "model": "gpt-4",
-        "test_mode": "quick",
-    }
-    wizard._save_env_file(config)
-    content = wizard.env_file.read_text(encoding="utf-8")
-    assert "TRINITYCODE_API_KEY=" in content
 
 # === SimpleConfigWizard.def _get_preset_config(self, mode: str) ===
 import pytest

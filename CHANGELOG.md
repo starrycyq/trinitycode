@@ -4,6 +4,23 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第十批：config/simple_wizard.py 8 红 + 隐藏红暴露（2026-12-22）
+
+最初 8 红 + KeyboardInterrupt 中断暴露的隐藏红（原先测试根本没跑完）：
+- **env_file 位置**：硬编码 cwd/.env 无视 config_dir——改为 config_dir/.env（与 wizard.py 批裁决一致）
+- **api_key 校验**：空串静默接受——重问循环
+- **_get_existing_api**：.env 值带引号不去引号、export 前缀解析失败（返回 None 迫使用户重输）——去引号 + export 容错
+- **_select_project**：空路径 Path("")→"." 被接受、文件路径被当项目（只查 exists）、选项3与选项1同返回 cwd——内循环重问路径 + is_dir() 校验 + 选项3返回包目录（os.path 推导，绕开 Path mock）
+- **EOF/KeyboardInterrupt**：_select_test_mode 捕获后返回默认 "quick"（原先 KeyboardInterrupt 直接中断 pytest——隐藏红因此暴露）
+- **mutation/test_mode 落盘**：_save_env_file 补 TRINITYCODE_INCLUDE_MUTATION_TESTING + TRINITYCODE_TEST_MODE；预设统一含 include_mutation_testing
+- **_show_next_steps**：后半段 config['project_path'] 直取（空 dict KeyError）——全 .get 一致化
+- **load_config**：损坏 JSON 抛异常、非 dict 违反类型——try/except + dict 校验返回 None
+- **has_config**：只认有效 config.json（= load_config() is not None）——空文件/无关 .env 不误报
+
+审计期望不正确（删/改测试）：api_key 空也写 .env（与 omits_empty 矛盾且 round-trip 理由不成立，删）；input 调用参数断言（prompt 非用户输入，改 call_count）；env 位置 cwd 断言（与 co_located 矛盾，改 config_dir）；Windows chmod 600（平台限制，skipif）。
+夹具修复：co_located 测试 chdir 前未 mkdir。
+实测：simple_wizard 产物 46/46 全绿（+1 平台 skip），全套 264 全绿。
+
 ### 自举裁决第九批：config/wizard.py 17 红（2026-12-22）
 
 向导配置缺口：
