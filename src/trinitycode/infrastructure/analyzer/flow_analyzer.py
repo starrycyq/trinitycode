@@ -27,6 +27,10 @@ class ExecutionPath:
     outcome: str | None = None
     is_exception_path: bool = False
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("ExecutionPath.name must be a non-empty string")
+
 
 @dataclass
 class DataFlow:
@@ -37,6 +41,10 @@ class DataFlow:
     transformations: list[str] = field(default_factory=list)
     output_name: str | None = None
     output_type: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.input_name, str) or not self.input_name.strip():
+            raise ValueError("DataFlow.input_name must be a non-empty string")
 
 
 class BusinessFlowAnalyzer:
@@ -68,6 +76,15 @@ class BusinessFlowAnalyzer:
         """
         source = getattr(segment, "source_code", "")
         name = getattr(segment, "name", "unknown")
+
+        # 非字符串/空值源码优雅降级（与语法错误一致），不崩溃
+        if not isinstance(source, str):
+            return {
+                "function_name": name,
+                "execution_paths": [],
+                "data_flows": [],
+                "decision_points": [],
+            }
 
         # 解析 AST
         try:
@@ -146,32 +163,50 @@ class BusinessFlowAnalyzer:
 
     def _extract_execution_paths(self, tree: ast.AST, func_name: str) -> list[ExecutionPath]:
         """从 AST 中提取执行路径。"""
-        paths = []
+        paths: list[ExecutionPath] = []
+        seen_names: set[str] = set()
+
+        def _unique_name(base: str) -> str:
+            # 首个用原名，重名时追加序号（嵌套 if/elif 不重名）
+            if base not in seen_names:
+                seen_names.add(base)
+                return base
+            n = 2
+            while f"{base}_{n}" in seen_names:
+                n += 1
+            seen_names.add(f"{base}_{n}")
+            return f"{base}_{n}"
+
+        def _step_name(child: ast.AST) -> str:
+            if isinstance(child, ast.Return):
+                val = ast.unparse(child.value) if child.value is not None else ""
+                return f"return {val}" if val else "return"
+            if isinstance(child, ast.Assign):
+                return "assignment"
+            if isinstance(child, ast.Expr):
+                return f"expr:{ast.unparse(child.value)}"
+            if isinstance(child, ast.If):
+                return "if"
+            if isinstance(child, (ast.For, ast.While)):
+                return "loop"
+            if isinstance(child, ast.Try):
+                return "try"
+            if hasattr(ast, "unparse"):
+                return ast.unparse(child)
+            return "stmt"
+
+        def _walk_body(body: list[ast.AST]) -> list[str]:
+            return [_step_name(c) for c in body]
 
         for node in ast.walk(tree):
             if isinstance(node, ast.If):
-                # 提取 if-else 路径
                 condition = ast.unparse(node.test) if hasattr(ast, "unparse") else "condition"
 
                 # True 路径
-                true_steps = []
-                for child in node.body:
-                    if isinstance(child, ast.Return):
-                        if child.value is not None:
-                            val = (
-                                ast.unparse(child.value)
-                                if hasattr(ast, "unparse")
-                                else ""
-                            )
-                            true_steps.append(f"return {val}")
-                        else:
-                            true_steps.append("return")
-                    elif isinstance(child, ast.Assign):
-                        true_steps.append("assignment")
-
+                true_steps = _walk_body(node.body)
                 paths.append(
                     ExecutionPath(
-                        name=f"{func_name}_if_true",
+                        name=_unique_name(f"{func_name}_if_true"),
                         condition=condition,
                         steps=true_steps,
                         outcome="return"
@@ -180,16 +215,12 @@ class BusinessFlowAnalyzer:
                     )
                 )
 
-                # False 路径 (else)
+                # False 路径 (else)——与 true 路径一致（Assign/Return 值都捕获）
                 if node.orelse:
-                    false_steps = []
-                    for child in node.orelse:
-                        if isinstance(child, ast.Return):
-                            false_steps.append("return")
-
+                    false_steps = _walk_body(node.orelse)
                     paths.append(
                         ExecutionPath(
-                            name=f"{func_name}_if_false",
+                            name=_unique_name(f"{func_name}_if_false"),
                             condition=f"not ({condition})",
                             steps=false_steps,
                             outcome="return"
@@ -199,13 +230,9 @@ class BusinessFlowAnalyzer:
                     )
 
             elif isinstance(node, ast.Try):
-                # 异常处理路径
+                # 异常处理路径——except 元组类型不丢失
                 for handler in node.handlers:
-                    exc_type = (
-                        handler.type.id
-                        if handler.type and hasattr(handler.type, "id")
-                        else "Exception"
-                    )
+                    exc_type = self._exc_type_name(handler.type)
                     paths.append(
                         ExecutionPath(
                             name=f"{func_name}_except_{exc_type}",
@@ -216,36 +243,66 @@ class BusinessFlowAnalyzer:
                         )
                     )
 
-        return paths[:5]  # 限制路径数量
+        return paths  # 不截断——全量返回
 
     def _extract_data_flows(self, tree: ast.AST) -> list[DataFlow]:
-        """从 AST 中提取数据流信息。"""
-        flows = []
+        """从 AST 中提取数据流信息——按参数隔离，只记录该参数参与的赋值。"""
+        flows: list[DataFlow] = []
 
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef):
-                for arg in node.args.args:
-                    flow = DataFlow(
-                        input_name=arg.arg,
-                        input_type=arg.annotation.id
-                        if arg.annotation and hasattr(arg.annotation, "id")
-                        else None,
-                    )
-
-                    # 跟踪转换
+                # 覆盖位置参数、仅关键字参数、仅位置参数
+                arg_names = (
+                    [a.arg for a in node.args.posonlyargs]
+                    + [a.arg for a in node.args.args]
+                    + [a.arg for a in node.args.kwonlyargs]
+                )
+                for arg in arg_names:
+                    flow = DataFlow(input_name=arg)
+                    # 只记录「该参数出现在 RHS 的赋值」，避免串味
                     for child in ast.walk(node):
                         if isinstance(child, ast.Assign):
+                            target_name = None
                             for target in child.targets:
                                 if isinstance(target, ast.Name):
-                                    flow.transformations.append(f"assign_to_{target.id}")
-
+                                    target_name = target.id
+                                    break
+                            if target_name and self._uses_name(child.value, arg):
+                                flow.transformations.append(f"assign_to_{target_name}")
                     flows.append(flow)
 
-        return flows[:5]  # 限制数据流数量
+        return flows  # 不截断——全量返回
+
+    @staticmethod
+    def _uses_name(node: ast.AST, name: str) -> bool:
+        """递归检查 AST 节点是否使用（Load 上下文）指定名字。"""
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load):
+                return True
+        return False
+
+    @staticmethod
+    def _exc_type_name(handler_type: ast.AST | None) -> str:
+        """解析 except 类型——支持元组 (ValueError, TypeError)。"""
+        if handler_type is None:
+            return "Exception"
+        if isinstance(handler_type, ast.Tuple):
+            names = []
+            for elt in handler_type.elts:
+                if isinstance(elt, ast.Name):
+                    names.append(elt.id)
+                elif isinstance(elt, ast.Attribute):
+                    names.append(elt.attr)
+            return ",".join(names) if names else "Exception"
+        if isinstance(handler_type, ast.Name):
+            return handler_type.id
+        if isinstance(handler_type, ast.Attribute):
+            return handler_type.attr
+        return "Exception"
 
     def _identify_decision_points(self, tree: ast.AST) -> list[dict[str, Any]]:
         """识别代码中的决策点。"""
-        decision_points = []
+        decision_points: list[dict[str, Any]] = []
 
         for node in ast.walk(tree):
             if isinstance(node, ast.If):
@@ -255,23 +312,37 @@ class BusinessFlowAnalyzer:
                         "type": "if",
                         "condition": condition,
                         "line": node.lineno,
-                        "complexity": len(list(ast.walk(node))) // 10 + 1,
+                        "complexity": self._condition_complexity(node.test),
                     }
                 )
             elif isinstance(node, ast.While):
+                condition = ast.unparse(node.test) if hasattr(ast, "unparse") else ""
                 decision_points.append(
                     {
                         "type": "loop",
-                        "condition": ast.unparse(node.test) if hasattr(ast, "unparse") else "",
+                        "condition": condition,
                         "line": node.lineno,
+                        "complexity": self._condition_complexity(node.test),
                     }
                 )
             elif isinstance(node, ast.For):
+                iterable = ast.unparse(node.iter) if hasattr(ast, "unparse") else ""
                 decision_points.append(
                     {
                         "type": "iteration",
+                        "condition": iterable,
                         "line": node.lineno,
                     }
                 )
+
+        return decision_points
+
+    @staticmethod
+    def _condition_complexity(test: ast.AST) -> int:
+        """条件复杂度——只算条件子树（不遍历 body），反映条件复杂度而非函数体大小。"""
+        try:
+            return len(list(ast.walk(test)))
+        except Exception:
+            return 1
 
         return decision_points

@@ -4,6 +4,23 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第八批：flow_analyzer.py 19 红（2026-12-22）
+
+业务流分析器 19 红全为真发现：
+- **Dataclass 校验**：ExecutionPath.name / DataFlow.input_name 拒绝空串/空白/None（__post_init__）
+- **analyze 防御**：source_code 非字符串（None/int）优雅降级为空结果，不崩溃
+- **数据流串味**：_extract_data_flows 对每个参数收集全函数赋值——改为只记录该参数参与（RHS 使用）的赋值
+- **else 路径一致性**：false 路径与 true 路径一致（Assign/Return 值都捕获，原先只记裸 "return"）
+- **steps 丢语句**：只捕获 Return/Assign——补 Expr/For/While/nested If/Try（print() 等调用可见）
+- **路径名重名**：嵌套 if/elif 产生重复名——首名保留，重名追加序号
+- **except 元组丢失**：except (ValueError, TypeError) 落为 "Exception"——解析 ast.Tuple 全类型
+- **kwonlyargs 漏**：数据流只覆盖位置参数——补 posonlyargs/kwonlyargs
+- **静默截断**：paths[:5] / flows[:5] 丢数据——全量返回
+- **决策点字段缺失**：For 补 condition（迭代对象）、While 补 complexity
+- **复杂度口径**：complexity 遍历整个 if 子树（含 body）——改为只算条件子树，反映条件复杂度
+
+实测：flow_analyzer 产物 29/29 全绿，全套 264 全绿。
+
 ### 自举裁决第七批：ast_analyzer.py 29 红（2026-12-22）
 
 AST 分析器核心缺口：
