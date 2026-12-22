@@ -132,7 +132,7 @@ from unittest.mock import MagicMock
 from trinitycode.tui.views import WorkflowView
 
 
-def _make_view(current_step=1, selected_file=None, selected_preset=None):
+def _make_wf_view(current_step=1, selected_file=None, selected_preset=None, **kwargs):
     view = WorkflowView(engine=MagicMock(), project_path=Path("/tmp"))
     view.current_step = current_step
     view.selected_file = selected_file
@@ -143,7 +143,7 @@ def _make_view(current_step=1, selected_file=None, selected_preset=None):
 def test_workflowview_render_step_title_shows_file_on_step1():
     # Bug: condition `current_step >= 2` hides file name on step 1 even when file is selected.
     # Business expectation: selected file should always appear in title once set.
-    view = _make_view(current_step=1, selected_file=Path("test.py"), selected_preset=None)
+    view = _make_wf_view(current_step=1, selected_file=Path("test.py"), selected_preset=None)
     title = view._render_step_title()
     assert "test.py" in title
 
@@ -151,14 +151,14 @@ def test_workflowview_render_step_title_shows_file_on_step1():
 def test_workflowview_render_step_title_shows_preset_on_step2():
     # Bug: condition `current_step >= 3` hides preset name on step 2 even when preset is selected.
     # Business expectation: selected preset should always appear in title once set.
-    view = _make_view(current_step=2, selected_file=Path("test.py"), selected_preset="preset_a")
+    view = _make_wf_view(current_step=2, selected_file=Path("test.py"), selected_preset="preset_a")
     title = view._render_step_title()
     assert "preset_a" in title
 
 
 def test_workflowview_render_step_title_shows_both_on_step3():
     # Normal path: on step 3 both file and preset should appear.
-    view = _make_view(current_step=3, selected_file=Path("test.py"), selected_preset="preset_a")
+    view = _make_wf_view(current_step=3, selected_file=Path("test.py"), selected_preset="preset_a")
     title = view._render_step_title()
     assert "test.py" in title
     assert "preset_a" in title
@@ -171,7 +171,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from trinitycode.tui.views import WorkflowView
 
-def _make_view(current_step=1, selected_file=None, selected_preset=None):
+def _make_mount_view(current_step=1, selected_file=None, selected_preset=None, **kwargs):
     """构造未挂载的 WorkflowView（compose 不会被消费，query_one 需打桩）。"""
     view = WorkflowView(engine=MagicMock(), project_path=Path('/tmp'))
     view.current_step = current_step
@@ -194,7 +194,7 @@ def _patch_query_one(view):
     return (patch.object(view, 'query_one', side_effect=fake_query_one), title, panels)
 
 def test_workflowview_def__update_step_display_self__shows_only_current_step_panel():
-    view = _make_view(current_step=2)
+    view = _make_mount_view(current_step=2)
     (q, _title, panels) = _patch_query_one(view)
     with q:
         view._update_step_display()
@@ -203,7 +203,7 @@ def test_workflowview_def__update_step_display_self__shows_only_current_step_pan
     assert panels[3].display is False
 
 def test_workflowview_def__update_step_display_self__title_reflects_step_and_selections():
-    view = _make_view(current_step=3, selected_file=Path('data.csv'), selected_preset='preset-a')
+    view = _make_mount_view(current_step=3, selected_file=Path('data.csv'), selected_preset='preset-a')
     (q, title, panels) = _patch_query_one(view)
     with q:
         view._update_step_display()
@@ -283,7 +283,7 @@ from unittest.mock import MagicMock, patch
 from trinitycode.tui.views import WorkflowView
 
 
-def _make_view():
+def _make_load_view(**kwargs):
     """Create a mock view with query_one returning a mock Static widget."""
     view = MagicMock()
     view.query_one = MagicMock(return_value=MagicMock())
@@ -293,7 +293,7 @@ def _make_view():
 def test_update_file_info_size_formatting_mb_file(tmp_path):
     # Bug: size formatting only handles B and KB; files >= 1MB show KB instead of MB
     # Expected: should format as MB for files >= 1MB
-    view = _make_view()
+    view = _make_load_view()
     file_path = tmp_path / "large.txt"
     file_path.write_bytes(b"x" * (2 * 1024 * 1024))  # 2MB file
 
@@ -306,7 +306,7 @@ def test_update_file_info_size_formatting_mb_file(tmp_path):
 def test_update_file_info_lines_zero_for_unreadable_file(tmp_path):
     # Bug: when file can't be opened, lines shows 0 instead of indicating unavailability
     # Expected: should show N/A or error indicator, not "0"
-    view = _make_view()
+    view = _make_load_view()
     file_path = tmp_path / "test.txt"
     file_path.write_text("hello\nworld\n")
 
@@ -320,7 +320,7 @@ def test_update_file_info_lines_zero_for_unreadable_file(tmp_path):
 
 def test_update_file_info_nonexistent_file_shows_error(tmp_path):
     # Invariant: nonexistent file should show error message, not crash
-    view = _make_view()
+    view = _make_load_view()
     file_path = tmp_path / "nonexistent.txt"
 
     WorkflowView._update_file_info(view, file_path)
@@ -334,7 +334,7 @@ from unittest.mock import MagicMock
 from trinitycode.tui.views import WorkflowView
 
 
-def _make_view(preset=None, spec=None, history=(0.0, 0, 0.0)):
+def _make_preset_view(preset=None, spec=None, history=(0.0, 0, 0.0), **kwargs):
     view = MagicMock(spec=WorkflowView)
     view.engine.get_preset.return_value = preset
     view.engine.get_preset_spec.return_value = spec
@@ -345,7 +345,7 @@ def _make_view(preset=None, spec=None, history=(0.0, 0, 0.0)):
 def test_WorkflowView_def__update_preset_detail_self__preset_id__str__output_key_none():
     # Bug: step.get("output_key", "") returns None (not "") when key exists with None value.
     # f"→ {ok}" renders "→ None" instead of "→ ".
-    view = _make_view(
+    view = _make_preset_view(
         preset={"name": "ok", "description": "ok"},
         spec={"pipeline": [{"node_id": "n1", "output_key": None}]},
     )
@@ -357,7 +357,7 @@ def test_WorkflowView_def__update_preset_detail_self__preset_id__str__output_key
 def test_WorkflowView_def__update_preset_detail_self__preset_id__str__name_none():
     # Bug: preset.get("name") or spec.get("name", "") yields None when spec["name"] is None.
     # f-string renders "None" instead of empty string.
-    view = _make_view(
+    view = _make_preset_view(
         preset={"name": None},
         spec={"name": None},
     )
@@ -368,7 +368,7 @@ def test_WorkflowView_def__update_preset_detail_self__preset_id__str__name_none(
 
 def test_WorkflowView_def__update_preset_detail_self__preset_id__str__desc_none():
     # Bug: same fallback issue — desc can be None and renders "None".
-    view = _make_view(
+    view = _make_preset_view(
         preset={"name": "ok", "description": None},
         spec={"name": "ok", "description": None, "pipeline": []},
     )
@@ -489,7 +489,7 @@ from unittest.mock import MagicMock, patch
 from trinitycode.tui.views import WorkflowView
 
 
-def _make_view(step: int = 1) -> WorkflowView:
+def _make_step_view(step: int = 1, **kwargs) -> WorkflowView:
     # 绕过 __init__/Container 挂载需求，直接构造状态并 mock 依赖
     view = object.__new__(WorkflowView)
     view.current_step = step
@@ -499,7 +499,7 @@ def _make_view(step: int = 1) -> WorkflowView:
 
 def test_WorkflowView_def_prev_step_self__normal_back_from_step2():
     # 不变量：从步骤2回退应到达步骤1，并广播一次 StepChanged(1)
-    view = _make_view(step=2)
+    view = _make_step_view(step=2)
     with patch.object(WorkflowView, "_update_step_display") as upd:
         view.prev_step()
     assert view.current_step == 1
@@ -509,7 +509,7 @@ def test_WorkflowView_def_prev_step_self__normal_back_from_step2():
 
 def test_WorkflowView_def_prev_step_self__clamps_at_step1():
     # 边界：步骤1再回退必须停留在步骤1，不得越界到 0 或负数
-    view = _make_view(step=1)
+    view = _make_step_view(step=1)
     with patch.object(WorkflowView, "_update_step_display"):
         view.prev_step()
     assert view.current_step == 1
@@ -519,7 +519,7 @@ def test_WorkflowView_def_prev_step_self__no_op_at_step1_emits_no_event():
     # 缺陷：步骤1调用 prev_step 是无操作，但代码仍走 go_to_step 广播
     # StepChanged(1) 并刷新显示——无操作不应产生事件/刷新。
     # 期望：无操作时 post_message 与 _update_step_display 均不被调用。
-    view = _make_view(step=1)
+    view = _make_step_view(step=1)
     with patch.object(WorkflowView, "_update_step_display") as upd:
         view.prev_step()
     assert view.current_step == 1
@@ -533,7 +533,7 @@ from pathlib import Path
 from trinitycode.tui.views import WorkflowView
 
 
-def _make_view(current_step=1, selected_file=None):
+def _make_file_view(current_step=1, selected_file=None, **kwargs):
     """Create a WorkflowView without Textual app initialization."""
     view = WorkflowView.__new__(WorkflowView)
     view.engine = MagicMock()
@@ -549,7 +549,7 @@ def _make_view(current_step=1, selected_file=None):
 def test_WorkflowView_def_on_file_tree_file_selected_self__event__filetree_fileselected__rejects_none_path():
     # Bug: event.path = None 被接受，selected_file 被覆盖为 None，步骤仍推进
     # 业务逻辑：None 路径应被拒绝，selected_file 不应被覆盖，步骤不应推进
-    view = _make_view(current_step=1, selected_file=Path("/tmp/existing.py"))
+    view = _make_file_view(current_step=1, selected_file=Path("/tmp/existing.py"))
     view.query_one = MagicMock(return_value=MagicMock())
     event = MagicMock()
     event.path = None
@@ -562,7 +562,7 @@ def test_WorkflowView_def_on_file_tree_file_selected_self__event__filetree_files
 
 def test_WorkflowView_def_on_file_tree_file_selected_self__event__filetree_fileselected__updates_state_on_step2():
     # 不变量：步骤2选择文件后，selected_file 更新，文件信息刷新，不推进步骤
-    view = _make_view(current_step=2)
+    view = _make_file_view(current_step=2)
     mock_widget = MagicMock()
     view.query_one = MagicMock(return_value=mock_widget)
     event = MagicMock()
@@ -577,7 +577,7 @@ def test_WorkflowView_def_on_file_tree_file_selected_self__event__filetree_files
 def test_WorkflowView_def_on_file_tree_file_selected_self__event__filetree_fileselected__does_not_advance_when_file_info_fails():
     # Bug: 文件不存在时 _update_file_info 内部捕获异常显示错误，但 next_step 仍被调用
     # 业务逻辑：文件信息加载失败时不应推进到步骤2
-    view = _make_view(current_step=1)
+    view = _make_file_view(current_step=1)
     mock_widget = MagicMock()
     view.query_one = MagicMock(return_value=mock_widget)
     event = MagicMock()
@@ -708,11 +708,11 @@ from unittest.mock import MagicMock, patch
 from textual.widgets import RichLog
 from trinitycode.tui.views import WorkflowView
 
-def _make_view():
+def _make_nodes_view(**kwargs):
     return WorkflowView(MagicMock(), Path('/tmp/project'))
 
 def test_workflowview_def_get_workflow_log_self__returns_richlog_widget():
-    view = _make_view()
+    view = _make_nodes_view()
     fake_log = MagicMock(spec=RichLog)
     with patch.object(view, 'query_one', return_value=fake_log) as query:
         result = view.get_workflow_log()
@@ -720,7 +720,7 @@ def test_workflowview_def_get_workflow_log_self__returns_richlog_widget():
     query.assert_called_once_with('#workflow-log', RichLog)
 
 def test_workflowview_def_get_workflow_log_self__returns_same_instance_across_calls():
-    view = _make_view()
+    view = _make_nodes_view()
     fake_log = MagicMock(spec=RichLog)
     with patch.object(view, 'query_one', return_value=fake_log):
         first = view.get_workflow_log()
@@ -733,7 +733,7 @@ import pytest
 from unittest.mock import MagicMock
 from trinitycode.tui.views import WorkflowView
 
-def _make_view():
+def _make_config_view(**kwargs):
     view = WorkflowView.__new__(WorkflowView)
     view.current_step = 3
     view.selected_file = MagicMock()
@@ -746,7 +746,7 @@ def _make_view():
     return (view, mock_pipeline, mock_log)
 
 def test_WorkflowView_def_reset_self__resets_state_fields():
-    (view, _, _) = _make_view()
+    (view, _, _) = _make_config_view()
     view.reset()
     assert view.current_step == 1
     assert view.selected_file is None

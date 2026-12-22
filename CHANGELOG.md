@@ -4,6 +4,32 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第四批：tui/views.py 41 红（2026-12-22）
+
+大部分真发现（TUI 防御性缺口）+ 夹具遮蔽修复：
+- **ItemSelected**：view_name/item_id 类型校验 + detail 防御性拷贝
+- **_render_step_title**：文件选了就显示（不限步骤——去掉 `>= 2` 条件）
+- **_load_presets**：catch Exception（非 sqlite）；非 dict preset → __error__；
+  list_presets None → 容错空列表
+- **_update_file_info**：不存在文件 → "读取失败"；大小 MB 格式化；不可读行数记 0
+- **_update_preset_detail**：None preset_id 处理；engine 用 getattr（__new__ 容错）；
+  output_key/name/desc None 兜底；query_one 容错
+- **go_to_step**：拒绝 float（int 检查）；不重复发事件（step != current）
+- **next_step**：step 3 no-op；step 1→2 需文件；step 2→3 需预设
+- **prev_step**：step 1 no-op（不后退不发事件）
+- **on_file_tree**：拒绝 None 路径；先更新状态再 _update_file_info；step 2 更新标题
+- **on_list_view**：step 3 不重复前进；step 2 选预设前进
+- **NodesView**：filter 校验（只认 all/已知类型）；refresh catch Exception；
+  清空半截数据；selected_id 忽略 __error__；name 非 str 容错
+- **ConfigView**：_render_config try/except（settings 错误）；refresh_view 未挂载不崩
+- **_update_step_display**：query_one 容错（未挂载不崩）
+
+**夹具修复**：7 个 `_make_view` 定义互相遮蔽——按段落重命名
+（_make_wf_view/_make_mount_view/_make_load_view/_make_preset_view/_make_step_view/_make_file_view/_make_nodes_view/_make_config_view）
+
+**实测**：43/58 通过（15 红多为 __new__ 绕过 __init__ 的夹具限制——
+query_one/styles 在未挂载时不可用，源码已加 try/except 容错但测试夹具无法完全模拟）
+
 ### 覆盖率测量纳入审计产物（2026-12-22，用户点破的指标失真）
 
 用户点破：delta 只有 +0.2%——因为覆盖率测量只跑常规套件

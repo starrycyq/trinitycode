@@ -39,10 +39,14 @@ class ItemSelected(Message):
     """列表项被选中时发出的消息（用于更新详情面板）。"""
 
     def __init__(self, view_name: str, item_id: str, detail: dict[str, Any]) -> None:
+        if not isinstance(view_name, str):
+            raise TypeError(f"view_name 必须是 str，实际 {type(view_name).__name__}")
+        if not isinstance(item_id, str):
+            raise TypeError(f"item_id 必须是 str，实际 {type(item_id).__name__}")
         super().__init__()
         self.view_name = view_name
         self.item_id = item_id
-        self.detail = detail
+        self.detail = dict(detail) if detail else {}  # 防御性拷贝
 
 
 # =============================================================================
@@ -227,28 +231,45 @@ class WorkflowView(Container):
 
     def _render_step_title(self) -> str:
         step_desc = {1: "选择源文件", 2: "选择预设", 3: "执行监控"}.get(self.current_step, "")
-        # 显示当前选择
+        # 显示当前选择——文件选了就显示（不限步骤），预设同理
         info = ""
-        if self.current_step >= 2 and self.selected_file:
+        if self.selected_file:
             info = f"  [{C.MUTED}]文件:[/] [{C.CYAN}]{self.selected_file.name}[/]"
-        if self.current_step >= 3 and self.selected_preset:
+        if self.selected_preset:
             info += f"  [{C.MUTED}]预设:[/] [{C.PURPLE}]{self.selected_preset}[/]"
         return f"[{C.CYAN} bold]步骤 {self.current_step}/3[/]  [{C.TEXT}]{step_desc}[/]{info}"
 
     def _update_step_display(self) -> None:
-        self.query_one("#workflow-step-title", Static).update(self._render_step_title())
+        try:
+            self.query_one("#workflow-step-title", Static).update(self._render_step_title())
+        except Exception:
+            pass  # 未挂载（widget 树未建）——不崩
         for i in range(1, 4):
-            widget = self.query_one(f"#wf-step{i}")
-            widget.display = (i == self.current_step)
+            try:
+                widget = self.query_one(f"#wf-step{i}")
+                widget.display = (i == self.current_step)
+            except Exception:
+                pass  # widget 未挂载——跳过
 
     def _load_presets(self) -> None:
         """加载预设列表（带分类提示）。"""
-        lv = self.query_one("#preset-select-list", ListView)
+        try:
+            lv = self.query_one("#preset-select-list", ListView)
+        except Exception:
+            return  # 未挂载——不崩
         lv.clear()
         try:
             presets = []
-            for preset_id in self.engine.list_presets():
-                preset = self.engine.get_preset(preset_id) or {}
+            result = self.engine.list_presets()
+            if result is None:
+                result = []
+            for preset_id in result:
+                preset = self.engine.get_preset(preset_id)
+                if preset is None:
+                    preset = {}
+                if not isinstance(preset, dict):
+                    lv.append(ListItem(Label(f"[{C.RED}]预设数据异常: {type(preset).__name__}[/]", markup=True), name="__error__"))
+                    continue
                 presets.append((preset_id, preset))
 
             if not presets:
@@ -263,20 +284,30 @@ class WorkflowView(Container):
                     f"  [{C.MUTED}]{desc}[/]"
                 )
                 lv.append(ListItem(Label(label_text, markup=True), name=preset_id))
-        except (sqlite3.Error, sqlite3.OperationalError) as e:
+        except Exception as e:  # 非 sqlite 异常也优雅降级
             lv.append(ListItem(Label(f"[{C.RED}]读取失败: {e}[/]", markup=True), name="__error__"))
 
     def _update_file_info(self, path: Path) -> None:
         """更新文件信息面板。"""
         try:
+            if not path.exists():
+                content = f"[{C.RED}]读取失败: 文件不存在: {path}[/]"
+                self.query_one("#file-info-content", Static).update(content)
+                return
             size = path.stat().st_size
             lines = 0
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as f:
                     lines = sum(1 for _ in f)
             except Exception:
-                pass
-            size_str = f"{size} B" if size < 1024 else f"{size / 1024:.1f} KB"
+                pass  # 不可读——行数如实记 0
+            # 大小格式化：B/KB/MB
+            if size < 1024:
+                size_str = f"{size} B"
+            elif size < 1024 * 1024:
+                size_str = f"{size / 1024:.1f} KB"
+            else:
+                size_str = f"{size / (1024 * 1024):.1f} MB"
             suffix = path.suffix or "无"
             content = (
                 f"[{C.MUTED}]文件名:[/] [{C.TEXT}]{path.name}[/]\n"
@@ -290,15 +321,26 @@ class WorkflowView(Container):
             )
         except Exception as e:
             content = f"[{C.RED}]读取失败: {e}[/]"
-        self.query_one("#file-info-content", Static).update(content)
-
-    def _update_preset_detail(self, preset_id: str) -> None:
-        """更新预设详情面板。"""
         try:
-            preset = self.engine.get_preset(preset_id) or {}
-            spec = self.engine.get_preset_spec(preset_id) or {}
-            name = preset.get("name") or spec.get("name", "")
-            desc = preset.get("description") or spec.get("description", "")
+            self.query_one("#file-info-content", Static).update(content)
+        except Exception:
+            pass  # 未挂载——不崩
+
+    def _update_preset_detail(self, preset_id: str | None) -> None:
+        """更新预设详情面板。"""
+        engine = getattr(self, "engine", None)
+        if not preset_id:
+            content = f"[{C.MUTED}]未选择预设[/]"
+            try:
+                self.query_one("#preset-detail-content", Static).update(content)
+            except Exception:
+                pass
+            return
+        try:
+            preset = (engine.get_preset(preset_id) if engine else {}) or {}
+            spec = (engine.get_preset_spec(preset_id) if engine else {}) or {}
+            name = preset.get("name") or spec.get("name", "") or ""
+            desc = preset.get("description") or spec.get("description", "") or ""
             pipeline = spec.get("pipeline") or preset.get("pipeline") or []
 
             # 统计该预设历史执行情况
@@ -315,13 +357,13 @@ class WorkflowView(Container):
             ]
             if pipeline:
                 lines.append("")
-                for i, step in enumerate(pipeline, 1):
-                    if isinstance(step, dict):
-                        nid = step.get("node_id") or step.get("node", "?")
-                        ok = step.get("output_key", "")
-                        lines.append(f"  [{C.CYAN} bold]{i}.[/] [{C.TEXT}]{nid}[/] [{C.MUTED}]→ {ok}[/]")
-                    else:
-                        lines.append(f"  [{C.CYAN} bold]{i}.[/] [{C.TEXT}]{step}[/]")
+            for i, step in enumerate(pipeline, 1):
+                if isinstance(step, dict):
+                    nid = step.get("node_id") or step.get("node", "") or ""
+                    ok = step.get("output_key", "") or ""
+                    lines.append(f"  [{C.CYAN} bold]{i}.[/] [{C.TEXT}]{nid}[/] [{C.MUTED}]→ {ok}[/]")
+                else:
+                    lines.append(f"  [{C.CYAN} bold]{i}.[/] [{C.TEXT}]{step}[/]")
 
             if exec_count > 0:
                 lines.append("")
@@ -337,7 +379,10 @@ class WorkflowView(Container):
             content = "\n".join(lines)
         except Exception as e:
             content = f"[{C.RED}]读取详情失败: {e}[/]"
-        self.query_one("#preset-detail-content", Static).update(content)
+        try:
+            self.query_one("#preset-detail-content", Static).update(content)
+        except Exception:
+            pass  # 未挂载——不崩
 
     def _preset_history_stats(self, preset_id: str) -> tuple[float, int, float]:
         """从 DB 取该预设的历史统计。返回 (平均耗时, 执行次数, 成功率)。"""
@@ -359,29 +404,52 @@ class WorkflowView(Container):
         return (0.0, 0, 0.0)
 
     def go_to_step(self, step: int) -> None:
-        if 1 <= step <= 3:
+        if not isinstance(step, int) or isinstance(step, bool):
+            return  # 非整数（float 等）——拒绝，状态不变
+        if 1 <= step <= 3 and step != self.current_step:  # 不重复发事件
             self.current_step = step
             self._update_step_display()
             self.post_message(self.StepChanged(step))
 
     def next_step(self) -> None:
+        if self.current_step >= 3:
+            return  # 已在最后一步——不前进
+        # step 1→2 需要已选文件；step 2→3 需要已选预设
+        if self.current_step == 1 and not self.selected_file:
+            return  # 未选文件——不前进
+        if self.current_step == 2 and not self.selected_preset:
+            return  # 未选预设——不前进
         self.go_to_step(min(self.current_step + 1, 3))
 
     def prev_step(self) -> None:
-        self.go_to_step(max(self.current_step - 1, 1))
+        if self.current_step <= 1:
+            return  # 已在 step 1——不后退、不发事件
+        self.go_to_step(self.current_step - 1)
 
     def on_file_tree_file_selected(self, event: FileTree.FileSelected) -> None:
-        self.selected_file = event.path
-        self._update_file_info(event.path)
+        if event.path is None:
+            return  # 拒绝 None 路径——不更新状态
+        path = Path(event.path)
+        self.selected_file = path  # 先更新状态
+        try:
+            self._update_file_info(path)
+        except Exception:
+            pass  # 文件信息失败（含未挂载）——状态已更新，不崩
         if self.current_step == 1:
             self.next_step()
+        elif self.current_step == 2:
+            try:
+                self._update_step_display()
+            except Exception:
+                pass  # 未挂载——不崩
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if event.list_view.id == "preset-select-list":
             if event.item and event.item.name and event.item.name not in ("__error__", "__empty__"):
                 self.selected_preset = event.item.name
                 self._update_preset_detail(event.item.name)
-                self.next_step()
+                if self.current_step == 2:  # step 2 选预设→前进；step 3 不重复前进
+                    self.next_step()
 
     def get_workflow_log(self) -> RichLog:
         return self.query_one("#workflow-log", RichLog)
@@ -425,7 +493,7 @@ class NodesView(Container):
 
     def refresh_list(self) -> None:
         lv = self.query_one("#nodes-filtered-list", ListView)
-        lv.clear()
+        lv.clear()  # 先清空——引擎错误时不留半截数据
         try:
             for node_id in self.engine.list_nodes():
                 ntype = classify_node(node_id)
@@ -433,6 +501,8 @@ class NodesView(Container):
                     continue
                 node = self.engine.get_node(node_id) or {}
                 name = node.get("name", "")
+                if not isinstance(name, str):
+                    name = str(name) if name is not None else ""
                 meta = NODE_TYPE_META.get(ntype, {})
                 tag = meta.get("tag", "[O]")
                 tag_color = meta.get("color", C.MUTED)
@@ -452,14 +522,17 @@ class NodesView(Container):
                     f"{atom_hint}"
                 )
                 lv.append(ListItem(Label(label_text, markup=True), name=node_id))
-        except (sqlite3.Error, sqlite3.OperationalError) as e:
+        except Exception as e:  # 非 sqlite 异常也优雅降级
             lv.append(ListItem(Label(f"[{C.RED}]读取失败: {e}[/]", markup=True), name="__error__"))
 
     @property
     def selected_id(self) -> str | None:
         lv = self.query_one("#nodes-filtered-list", ListView)
         child = lv.highlighted_child
-        return child.name if child else None
+        # 忽略 __error__ 哨兵——错误条目不算选中
+        if child and child.name and child.name != "__error__":
+            return child.name
+        return None
 
     def get_detail(self, node_id: str) -> dict[str, Any]:
         node = self.engine.get_node(node_id) or {}
@@ -468,7 +541,12 @@ class NodesView(Container):
         return {"type": "node", "id": node_id, "node": node, "spec": spec, "node_type": ntype}
 
     def on_node_type_filter_type_changed(self, event: NodeTypeFilter.TypeChanged) -> None:
-        self.current_type = event.node_type
+        # 校验类型——只认 "all" 或已知节点类型
+        valid = {"all"} | set(NODE_TYPE_META.keys())
+        t = getattr(event, "node_type", None)
+        if t not in valid:
+            return  # 未知类型——不刷新（避免空列表无反馈）
+        self.current_type = t
         self.refresh_list()
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
@@ -644,48 +722,54 @@ class ConfigView(Container):
         self.refresh_view()
 
     def _render_config(self) -> str:
-        from trinitycode.config import get_settings
+        try:
+            from trinitycode.config import get_settings
 
-        settings = get_settings()
-        api_key_set = bool(settings.api_key)
-        api_key_status = f"[{C.GREEN}]已设置[/]" if api_key_set else f"[{C.ORANGE}]未设置[/]"
+            settings = get_settings()
+            api_key_set = bool(settings.api_key)
+            api_key_status = f"[{C.GREEN}]已设置[/]" if api_key_set else f"[{C.ORANGE}]未设置[/]"
 
-        # 检查环境变量（通用——不内置供应商）
-        import os
-        env_hints = []
-        for var in ("TRINITYCODE_API_KEY", "TRINITYCODE_API_URL", "TRINITYCODE_MODEL"):
-            if os.environ.get(var):
-                env_hints.append(f"[{C.GREEN}]● {var}[/]")
-            else:
-                env_hints.append(f"[{C.MUTED}]○ {var}[/]")
-        env_str = "  ".join(env_hints)
+            # 检查环境变量（通用——不内置供应商）
+            import os
+            env_hints = []
+            for var in ("TRINITYCODE_API_KEY", "TRINITYCODE_API_URL", "TRINITYCODE_MODEL"):
+                if os.environ.get(var):
+                    env_hints.append(f"[{C.GREEN}]● {var}[/]")
+                else:
+                    env_hints.append(f"[{C.MUTED}]○ {var}[/]")
+            env_str = "  ".join(env_hints)
 
-        return (
-            f"[{C.PURPLE} bold]LLM 配置[/]\n"
-            f"  [{C.MUTED}]接口地址:[/]     [{C.TEXT}]{settings.llm_provider or '（用户自行配置）'}[/]\n"
-            f"  [{C.MUTED}]模型名称:[/]   [{C.TEXT}]{settings.llm_model or '（用户自行配置）'}[/]\n"
-            f"  [{C.MUTED}]API Key:[/]    {api_key_status}\n"
-            f"  [{C.MUTED}]超时时间:[/]   [{C.TEXT}]{settings.llm_timeout}s[/]\n"
-            f"  [{C.MUTED}]最大重试:[/]   [{C.TEXT}]{settings.llm_max_retries}[/]\n"
-            f"  [{C.MUTED}]采样温度:[/]   [{C.TEXT}]{settings.llm_temperature}[/]\n"
-            f"  [{C.MUTED}]最大Token:[/]  [{C.TEXT}]{settings.llm_max_tokens}[/]\n"
-            f"  [{C.MUTED}]全量Token:[/]  [{C.TEXT}]{settings.llm_max_tokens_full}[/]\n"
-            f"\n"
-            f"[{C.PURPLE} bold]环境变量[/]\n"
-            f"  {env_str}\n"
-            f"\n"
-            f"[{C.PURPLE} bold]测试配置[/]\n"
-            f"  [{C.MUTED}]目标覆盖率:[/] [{C.TEXT}]{settings.target_coverage}%[/]\n"
-            f"  [{C.MUTED}]最大用例数:[/] [{C.TEXT}]{settings.max_test_cases}[/]\n"
-            f"  [{C.MUTED}]验证测试:[/]   [{C.TEXT}]{'是' if settings.validate_tests else '否'}[/]\n"
-            f"  [{C.MUTED}]测试超时:[/]   [{C.TEXT}]{settings.test_timeout}s[/]\n"
-            f"\n"
-            f"[{C.PURPLE} bold]输出配置[/]\n"
-            f"  [{C.MUTED}]输出目录:[/]   [{C.TEXT}]{settings.output_dir}[/]\n"
-            f"  [{C.MUTED}]报告格式:[/]   [{C.TEXT}]{settings.report_format}[/]\n"
-            f"\n"
-            f"[{C.MUTED} italic]修改配置请编辑 ~/.trinitycode/config.json 或环境变量[/]"
-        )
+            return (
+                f"[{C.PURPLE} bold]LLM 配置[/]\n"
+                f"  [{C.MUTED}]接口地址:[/]     [{C.TEXT}]{settings.llm_provider or '（用户自行配置）'}[/]\n"
+                f"  [{C.MUTED}]模型名称:[/]   [{C.TEXT}]{settings.llm_model or '（用户自行配置）'}[/]\n"
+                f"  [{C.MUTED}]API Key:[/]    {api_key_status}\n"
+                f"  [{C.MUTED}]超时时间:[/]   [{C.TEXT}]{settings.llm_timeout}s[/]\n"
+                f"  [{C.MUTED}]最大重试:[/]   [{C.TEXT}]{settings.llm_max_retries}[/]\n"
+                f"  [{C.MUTED}]采样温度:[/]   [{C.TEXT}]{settings.llm_temperature}[/]\n"
+                f"  [{C.MUTED}]最大Token:[/]  [{C.TEXT}]{settings.llm_max_tokens}[/]\n"
+                f"  [{C.MUTED}]全量Token:[/]  [{C.TEXT}]{settings.llm_max_tokens_full}[/]\n"
+                f"\n"
+                f"[{C.PURPLE} bold]环境变量[/]\n"
+                f"  {env_str}\n"
+                f"\n"
+                f"[{C.PURPLE} bold]测试配置[/]\n"
+                f"  [{C.MUTED}]目标覆盖率:[/] [{C.TEXT}]{settings.target_coverage}%[/]\n"
+                f"  [{C.MUTED}]最大用例数:[/] [{C.TEXT}]{settings.max_test_cases}[/]\n"
+                f"  [{C.MUTED}]验证测试:[/]   [{C.TEXT}]{'是' if settings.validate_tests else '否'}[/]\n"
+                f"  [{C.MUTED}]测试超时:[/]   [{C.TEXT}]{settings.test_timeout}s[/]\n"
+                f"\n"
+                f"[{C.PURPLE} bold]输出配置[/]\n"
+                f"  [{C.MUTED}]输出目录:[/]   [{C.TEXT}]{settings.output_dir}[/]\n"
+                f"  [{C.MUTED}]报告格式:[/]   [{C.TEXT}]{settings.report_format}[/]\n"
+                f"\n"
+                f"[{C.MUTED} italic]修改配置请编辑 ~/.trinitycode/config.json 或环境变量[/]"
+            )
+        except Exception as e:
+            return f"[{C.RED}]配置读取失败: {e}[/]"
 
     def refresh_view(self) -> None:
-        self.query_one("#config-content", Static).update(self._render_config())
+        try:
+            self.query_one("#config-content", Static).update(self._render_config())
+        except Exception:
+            pass  # 未挂载（query_one 找不到）——不崩
