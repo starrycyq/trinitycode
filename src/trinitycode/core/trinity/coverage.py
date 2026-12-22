@@ -21,7 +21,11 @@ _SUITE_TIMEOUT = 300  # 秒——常规套件 246 项实测 30-60s，300s 余量
 
 
 def run_suite_coverage(project_path: str | Path) -> dict:
-    """跑项目常规套件 → 覆盖率快照 {total_pct, tests, files_covered}。
+    """跑项目全部测试（常规套件 test_*.py + 审计产物 *_test.py）→ 覆盖率快照。
+
+    产物测试是审计的交付物——覆盖率测量必须包含它们，否则审计贡献
+    不可见（实测：只跑常规套件 40.7%，含产物 44.8%——差 4pp）。
+    收集容错：单个文件收集失败（依赖缺失等）不毁掉整次测量。
 
     pytest --cov 全项目（src/ 布局）——json 报告解析 totals。
     套件跑不起来（缺依赖等）→ 如实返回 error，不装 0 假装。
@@ -33,14 +37,20 @@ def run_suite_coverage(project_path: str | Path) -> dict:
 
     cov_json = root / ".trinitycode" / "coverage_suite.json"
     cov_json.parent.mkdir(parents=True, exist_ok=True)
-    # 全部常规套件（test_*.py——pyproject 的 python_files 约定）
-    test_files = sorted(str(p) for p in tests_dir.glob("test_*.py"))
+    # 全部测试：常规套件（test_*.py）+ 审计产物（*_test.py）——
+    # 两者都是真实测试，覆盖率应反映审计贡献
+    test_files = sorted(
+        str(p) for p in tests_dir.glob("test_*.py")
+    ) + sorted(
+        str(p) for p in tests_dir.glob("*_test.py")
+    )
     if not test_files:
-        return {"total_pct": None, "error": "常规套件为空（没有 test_*.py）"}
+        return {"total_pct": None, "error": "测试为空（没有 test_*.py / *_test.py）"}
     cmd = [
         sys.executable, "-m", "pytest", *test_files,
         "--cov=src/trinitycode",
         f"--cov-report=json:{cov_json}",
+        "--continue-on-collection-errors",  # 单文件收集失败不毁整次测量
         "-q", "--no-header",
     ]
 

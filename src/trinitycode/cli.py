@@ -996,7 +996,7 @@ def _ensure_coverage_baseline(project_path: Path, inv: dict) -> dict:
         return inv
     from trinitycode.core.trinity.coverage import run_suite_coverage
     from trinitycode.core.trinity.inventory import save_inventory
-    click.echo("覆盖率基线: 首次运行项目常规套件（一次性，几分钟）...")
+    click.echo("覆盖率基线: 首次运行全部测试（常规套件 + 审计产物，一次性，几分钟）...")
     cov = run_suite_coverage(project_path)
     inventory["coverage"] = cov
     save_inventory(project_path, inventory)
