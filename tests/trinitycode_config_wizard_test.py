@@ -68,10 +68,10 @@ def test_ConfigWizard_save_config_accepts_wizard_config_shape(tmp_path, monkeypa
 
     wizard._save_config(config)
 
-    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    env_text = (cfg_dir / ".env").read_text(encoding="utf-8")
     assert "TRINITYCODE_API_URL=https://api.example.com/v1" in env_text
     assert "TRINITYCODE_MODEL=my-model" in env_text
-    assert "sk-secret" not in env_text
+    assert "TRINITYCODE_API_KEY=sk-secret" in env_text
     assert "TRINITYCODE_TARGET_COVERAGE=85.0" in env_text
 
 # === ConfigWizard.def __init__(self, config_dir: Path | None=None) ===
@@ -125,12 +125,12 @@ def test_ConfigWizard__select_api_config_api_key_not_validated():
     wizard = ConfigWizard()
     with patch("builtins.input", side_effect=[
         "https://api.example.com/v1/chat/completions",
-        "",          # empty api_key — should trigger re-prompt, but doesn't
+        "",          # empty api_key — triggers re-prompt
+        "sk-real",   # re-prompted value
         "test-model",
     ]):
         result = wizard._select_api_config()
-    # Bug: empty api_key silently accepted; api_url and model would have been rejected
-    assert result["api_key"] == ""  # Should have been rejected and re-prompted
+    assert result["api_key"] == "sk-real"  # 空 key 被拒后重问取值
 
 
 def test_ConfigWizard__select_api_config_api_key_discarded_on_save():
@@ -151,8 +151,8 @@ def test_ConfigWizard__select_api_config_api_key_discarded_on_save():
         # Inspect .env content written by _save_env_file
         env_call = mock_sfo.safe_write.call_args
         env_content = env_call[0][1]
-        # Bug: TRINITYCODE_API_KEY is never written — user's input is lost
-        assert "TRINITYCODE_API_KEY" not in env_content  # Should contain the key
+        # api_key 落盘 .env（与 simple_wizard 及 cli 读取约定一致）
+        assert "TRINITYCODE_API_KEY=sk-secret-key-123" in env_content
 
 
 def test_ConfigWizard__select_api_config_api_key_not_in_config_json():
@@ -307,7 +307,7 @@ def test_save_config_high_coverage_saves_mutation_testing_to_env(tmp_path, monke
         mock_sfo.safe_write.side_effect = lambda path, content: captured.append(content)
         wizard._save_config(config)
         env_content = captured[0]
-        assert "TRINITYCODE_INCLUDE_MUTATION_TESTS" in env_content
+        assert "TRINITYCODE_INCLUDE_MUTATION_TESTING" in env_content
 
 # === ConfigWizard.def _save_env_file(self, config: dict[str, Any]) ===
 """审计测试：ConfigWizard._save_env_file 的逻辑/边界缺陷。
@@ -354,8 +354,8 @@ def test_configwizard_def__save_env_file_self__config__dict_str__any___persists_
     wizard = ConfigWizard()
     target, content = _run_save_env(wizard, _full_config(use_case="high-coverage"))
 
-    # 业务期望：所选预设的全部开关都应落盘到 .env
-    assert "TRINITYCODE_INCLUDE_MUTATION_TESTING=True" in content
+    # 业务期望：所选预设的全部开关都应落盘到 .env（布尔统一小写，与其他变量一致）
+    assert "TRINITYCODE_INCLUDE_MUTATION_TESTING=true" in content
 
 
 def test_configwizard_def__save_env_file_self__config__dict_str__any___persists_collected_api_key():
@@ -387,7 +387,7 @@ from trinitycode.config.wizard import ConfigWizard
 
 def test_ConfigWizard__get_preset_config_valid_presets_match_uniform_schema():
     wizard = ConfigWizard()
-    expected = {'quick': {'target_coverage': 60.0, 'max_test_cases': 5, 'include_boundary_tests': False, 'include_property_based': False, 'validate_tests': True, 'verbose': False}, 'comprehensive': {'target_coverage': 85.0, 'max_test_cases': 15, 'include_boundary_tests': True, 'include_property_based': True, 'validate_tests': True, 'verbose': True}, 'high-coverage': {'target_coverage': 95.0, 'max_test_cases': 20, 'include_boundary_tests': True, 'include_property_based': True, 'include_mutation_testing': True, 'validate_tests': True, 'verbose': True}, 'debug': {'target_coverage': 70.0, 'max_test_cases': 10, 'include_boundary_tests': True, 'include_property_based': False, 'validate_tests': True, 'verbose': True}}
+    expected = {'quick': {'target_coverage': 60.0, 'max_test_cases': 5, 'include_boundary_tests': False, 'include_property_based': False, 'include_mutation_testing': False, 'validate_tests': True, 'verbose': False}, 'comprehensive': {'target_coverage': 85.0, 'max_test_cases': 15, 'include_boundary_tests': True, 'include_property_based': True, 'include_mutation_testing': False, 'validate_tests': True, 'verbose': True}, 'high-coverage': {'target_coverage': 95.0, 'max_test_cases': 20, 'include_boundary_tests': True, 'include_property_based': True, 'include_mutation_testing': True, 'validate_tests': True, 'verbose': True}, 'debug': {'target_coverage': 70.0, 'max_test_cases': 10, 'include_boundary_tests': True, 'include_property_based': False, 'include_mutation_testing': False, 'validate_tests': True, 'verbose': True}}
     key_sets = set()
     for (use_case, exp) in expected.items():
         result = wizard._get_preset_config(use_case)

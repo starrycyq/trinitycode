@@ -4,6 +4,22 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第九批：config/wizard.py 17 红（2026-12-22）
+
+向导配置缺口：
+- **api_key 校验**：空串静默接受——与 api_url/model 一致的重问循环
+- **api_key 落盘**：交互收集的密钥被静默丢弃——写入 .env（TRINITYCODE_API_KEY，与 simple_wizard/cli 读取约定一致；不入 config.json）
+- **env_file 位置**：硬编码 cwd/.env 无视 config_dir——改为 config_dir/.env，不污染工作目录
+- **EOF 防御**：stdin 关闭时 input() 抛 EOFError 直接崩溃——use_case 返回默认 "quick"，output_format 返回 None
+- **步骤编号 off-by-one**：第3步/第4步 → 第2步/第3步
+- **KeyError**：_save_env_file 用 config["use_case"] 直取——改 .get
+- **mutation 开关丢失**：high-coverage 预设含 include_mutation_testing 但不落 .env——所有预设统一含该键并写入（TRINITYCODE_INCLUDE_MUTATION_TESTING）
+- **load_config**：非 dict JSON 返回 list 违反类型——校验后返回 None
+- **has_config 误报**：cwd 下无关 .env 也算"已配置"——只认 config.json（与 load_config 一致）
+
+审计期望不正确（修正断言）：api_key 不落盘的 3 处旧断言（与 simple_wizard/cli 实际约定矛盾）、mutation 变量名/大小写统一（TRINITYCODE_INCLUDE_MUTATION_TESTING=true）、api_key 空串接受（自相矛盾断言）。
+实测：wizard 产物 33/33 全绿，全套 264 全绿。
+
 ### 自举裁决第八批：flow_analyzer.py 19 红（2026-12-22）
 
 业务流分析器 19 红全为真发现：
