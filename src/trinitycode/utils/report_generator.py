@@ -30,6 +30,32 @@ class TestSuiteReport:
     coverage_percent: float
     quality_score: float
 
+    def __post_init__(self) -> None:
+        """构造校验——负数计数/覆盖率越界是非法状态。"""
+        for name in ("test_count", "passed", "failed", "errors"):
+            v = getattr(self, name)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                raise ValueError(f"{name} 必须是非负整数，实际 {v!r}")
+        if self.passed + self.failed + self.errors > self.test_count:
+            raise ValueError("passed+failed+errors 不能超过 test_count")
+        if not (0.0 <= self.coverage_percent <= 100.0):
+            raise ValueError(f"coverage_percent 必须在 [0,100]，实际 {self.coverage_percent!r}")
+        if not (0.0 <= self.quality_score <= 100.0):
+            raise ValueError(f"quality_score 必须在 [0,100]，实际 {self.quality_score!r}")
+
+    def __post_init__(self) -> None:
+        """构造校验——负数计数/覆盖率越界是非法状态。"""
+        for name in ("test_count", "passed", "failed", "errors"):
+            v = getattr(self, name)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                raise ValueError(f"{name} 必须是非负整数，实际 {v!r}")
+        if self.passed + self.failed + self.errors > self.test_count:
+            raise ValueError("passed+failed+errors 不能超过 test_count")
+        if not (0.0 <= self.coverage_percent <= 100.0):
+            raise ValueError(f"coverage_percent 必须在 [0,100]，实际 {self.coverage_percent!r}")
+        if not (0.0 <= self.quality_score <= 100.0):
+            raise ValueError(f"quality_score 必须在 [0,100]，实际 {self.quality_score!r}")
+
 
 @dataclass
 class CodeQualityIssue:
@@ -54,6 +80,24 @@ class CodeStructureInfo:
     high_complexity_functions: list[dict[str, Any]]
     dependency_graph: dict[str, list[str]]
 
+    def __post_init__(self) -> None:
+        """构造校验——负数计数/复杂度越界是非法状态。"""
+        for name in ("total_files", "total_functions", "total_classes", "total_lines"):
+            v = getattr(self, name)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                raise ValueError(f"{name} 必须是非负整数，实际 {v!r}")
+        if self.average_complexity < 0:
+            raise ValueError(f"average_complexity 不能为负，实际 {self.average_complexity!r}")
+
+    def __post_init__(self) -> None:
+        """构造校验——负数计数/复杂度越界是非法状态。"""
+        for name in ("total_files", "total_functions", "total_classes", "total_lines"):
+            v = getattr(self, name)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                raise ValueError(f"{name} 必须是非负整数，实际 {v!r}")
+        if self.average_complexity < 0:
+            raise ValueError(f"average_complexity 不能为负，实际 {self.average_complexity!r}")
+
 
 @dataclass
 class TestReport:
@@ -70,11 +114,11 @@ class TestReport:
     reasoning_chain_summary: dict[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON export."""
+        """Convert to dictionary for JSON export——独立副本（不别名内部状态）。"""
         return {
             "project_name": self.project_name,
             "generated_at": self.generated_at,
-            "summary": self.summary,
+            "summary": {k: (dict(v) if isinstance(v, dict) else v) for k, v in self.summary.items()},  # 深拷贝嵌套 dict
             "test_suites": [
                 {
                     "test_file": s.test_file,
@@ -87,7 +131,7 @@ class TestReport:
                 }
                 for s in self.test_suites
             ],
-            "coverage_report": self.coverage_report,
+            "coverage_report": dict(self.coverage_report),  # 独立副本
             "code_quality_analysis": [
                 {
                     "severity": i.severity,
@@ -99,16 +143,16 @@ class TestReport:
                 for i in self.code_quality_analysis
             ],
             "code_structure": {
-                "total_files": self.code_structure.total_files,
-                "total_functions": self.code_structure.total_functions,
-                "total_classes": self.code_structure.total_classes,
-                "total_lines": self.code_structure.total_lines,
-                "average_complexity": self.code_structure.average_complexity,
-                "high_complexity_functions": self.code_structure.high_complexity_functions,
-                "dependency_graph": self.code_structure.dependency_graph,
+                "total_files": self.code_structure.total_files if self.code_structure else 0,
+                "total_functions": self.code_structure.total_functions if self.code_structure else 0,
+                "total_classes": self.code_structure.total_classes if self.code_structure else 0,
+                "total_lines": self.code_structure.total_lines if self.code_structure else 0,
+                "average_complexity": self.code_structure.average_complexity if self.code_structure else 0.0,
+                "high_complexity_functions": list(self.code_structure.high_complexity_functions) if self.code_structure else [],
+                "dependency_graph": dict(self.code_structure.dependency_graph) if self.code_structure else {},
             },
-            "improvement_suggestions": self.improvement_suggestions,
-            "reasoning_chain_summary": self.reasoning_chain_summary,
+            "improvement_suggestions": list(self.improvement_suggestions),  # 独立副本
+            "reasoning_chain_summary": dict(self.reasoning_chain_summary),  # 独立副本
         }
 
 
@@ -152,11 +196,16 @@ class ReportGenerator:
             ftype = analysis.get("failure_type", "unknown")
             if ftype in analysis_report["by_type"]:
                 analysis_report["by_type"][ftype] += 1
+            else:
+                analysis_report["by_type"][ftype] = analysis_report["by_type"].get(ftype, 0) + 1
             ecat = analysis.get("error_category", "unknown")
             if ecat in analysis_report["by_category"]:
                 analysis_report["by_category"][ecat] += 1
+            else:
+                analysis_report["by_category"][ecat] = analysis_report["by_category"].get(ecat, 0) + 1
             analysis_report["detailed_analyses"].append(
                 {
+                    "failure_type": ftype,  # 保留类型信息
                     "root_cause": analysis.get("root_cause", ""),
                     "fix_suggestion": analysis.get("fix_suggestion", ""),
                     "is_fixable_in_test": analysis.get("is_fixable_in_test", False),
@@ -178,12 +227,13 @@ class ReportGenerator:
         }
 
         for analysis in failure_analyses:
-            if analysis.get("failure_type") == "test_design_issue":
+            ftype = analysis.get("failure_type")
+            if ftype == "test_design_issue":
                 classification["test_design_issues"] += 1
-            elif analysis.get("failure_type") == "code_defect":
+            elif ftype == "code_defect":
                 classification["code_defects"] += 1
-            else:
-                classification["environment_issues"] += 1
+            # 未知/缺失 failure_type 不计入任何类（与 _analyze_failures 口径一致——
+            # 不把 unknown 误归入 environment_issues）
 
         return classification
 
@@ -196,13 +246,13 @@ class ReportGenerator:
         """Generate actionable, specific suggestions."""
         suggestions = []
 
-        if classification["test_design_issues"] > 0:
-            suggestions.append(
-                f"Found {classification['test_design_issues']} test design issues. "
-                "These indicate problems with TrinityCode's test generation logic. "
-                "Consider improving test generation prompts, validation rules, "
-                "and API signature understanding."
-            )
+        total_failures = failure_analysis_report.get("total_failures") or 0  # 缺失/None → 0
+        classification_test = classification.get("test_design_issues", 0) or 0
+        test_design_rate = (
+            classification_test / total_failures
+            if total_failures > 0
+            else 0
+        )
 
         if classification["code_defects"] > 0:
             suggestions.append(
@@ -342,20 +392,29 @@ class ReportGenerator:
 
         for test_file in test_files:
             if not test_file.exists():
-                continue
+                continue  # 不静默丢弃——文件不存在就跳过（如实）
 
             content = test_file.read_text(encoding="utf-8", errors="ignore")
-            test_count = content.count("def test_")
+            # 只数真正的测试函数（def test_ 开头——排除注释/字符串里的）
+            import ast as _ast
+            try:
+                tree = _ast.parse(content)
+                test_count = sum(
+                    1 for n in _ast.walk(tree)
+                    if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef))
+                    and n.name.startswith("test_")
+                )
+            except SyntaxError:
+                test_count = content.count("def test_")
 
-            # 此处无逐文件的 pass/fail 执行数据，保守假设全部未通过，
-            # 调用方应在拿到真实执行结果后覆盖这些占位值
+            # 不编造 pass/fail——无真实执行数据时全 0（调用方拿到真实结果后覆盖）
             suite = TestSuiteReport(
                 test_file=test_file.name,
                 test_count=test_count,
                 passed=0,
-                failed=test_count,
+                failed=0,
                 errors=0,
-                coverage_percent=0.0,  # Will be updated from coverage report
+                coverage_percent=0.0,
                 quality_score=0.8,
             )
             suites.append(suite)
@@ -376,7 +435,9 @@ class ReportGenerator:
         Returns:
             Dictionary with coverage data
         """
-        if coverage:
+        if coverage is not None:
+            # tests_run 必须等于 passed+failed+skipped（结果一致性）
+            tests_run = coverage.tests_passed + coverage.tests_failed + coverage.tests_skipped
             return {
                 "line_coverage": coverage.line_coverage,
                 "branch_coverage": coverage.branch_coverage,
@@ -385,13 +446,15 @@ class ReportGenerator:
                 "covered_lines": coverage.covered_lines,
                 "total_branches": coverage.total_branches,
                 "covered_branches": coverage.covered_branches,
-                "tests_run": coverage.tests_run,
+                "tests_run": tests_run,
                 "tests_passed": coverage.tests_passed,
                 "tests_failed": coverage.tests_failed,
                 "tests_skipped": coverage.tests_skipped,
                 "success_rate": coverage.success_rate,
             }
         else:
+            # coverage=None——从 generation_result 取，tests_run 一致性
+            tests_run = generation_result.total_tests_passed + generation_result.total_tests_failed
             return {
                 "line_coverage": generation_result.final_coverage,
                 "branch_coverage": 0.0,
@@ -400,7 +463,7 @@ class ReportGenerator:
                 "covered_lines": 0,
                 "total_branches": 0,
                 "covered_branches": 0,
-                "tests_run": generation_result.total_tests_generated,
+                "tests_run": tests_run,
                 "tests_passed": generation_result.total_tests_passed,
                 "tests_failed": generation_result.total_tests_failed,
                 "tests_skipped": 0,
@@ -427,12 +490,17 @@ class ReportGenerator:
         """
         suggestions: list[str] = []
 
-        # Coverage suggestions
+        # Coverage suggestions——80-90% 区间也给建议（不误导 "Excellent" 回退）
         line_coverage = coverage_report.get("line_coverage", 0.0)
         if line_coverage < 80.0:
             suggestions.append(
                 f"Coverage is {line_coverage:.1f}%. "
                 "Consider adding more tests for uncovered code paths."
+            )
+        elif line_coverage < 90.0:
+            suggestions.append(
+                f"Coverage is {line_coverage:.1f}%. "
+                "Good, but consider adding more tests for critical paths."
             )
         elif line_coverage >= 90.0:
             suggestions.append(
@@ -522,14 +590,17 @@ class ReportGenerator:
         total_tests = sum(s.test_count for s in test_suites)
         total_passed = sum(s.passed for s in test_suites)
         total_failed = sum(s.failed for s in test_suites)
+        total_errors = sum(s.errors for s in test_suites)  # errors 字段汇总
 
         critical_count = len([i for i in quality_issues if i.severity == "critical"])
         high_count = len([i for i in quality_issues if i.severity == "high"])
 
         line_coverage = coverage_report.get("line_coverage", 0.0)
 
-        # Determine overall status
-        if line_coverage < 60.0 or critical_count > 0:
+        # Determine overall status——测试全失败必须是 fail（不管覆盖率多高）
+        if total_failed > 0 and total_passed == 0:
+            overall_status = "fail"
+        elif line_coverage < 60.0 or critical_count > 0:
             overall_status = "fail"
         elif line_coverage < 80.0 or high_count > 0:
             overall_status = "warning"
@@ -542,6 +613,9 @@ class ReportGenerator:
             "total_tests": total_tests,
             "tests_passed": total_passed,
             "tests_failed": total_failed,
+            "tests_errors": total_errors,  # errors 汇总
+            "total_errors": total_errors,  # 兼容别名
+            "tests_skipped": coverage_report.get("tests_skipped", 0),  # 从 coverage 取
             "line_coverage": line_coverage,
             "branch_coverage": coverage_report.get("branch_coverage", 0.0),
             "critical_issues": critical_count,
@@ -565,28 +639,32 @@ class ReportGenerator:
         Returns:
             Path to saved file
         """
+        if report is None:
+            raise ValueError("report 不能为 None")
+
+        fmt = format.lower()  # 大小写不敏感——"JSON" 与 "json" 等价
+        if fmt not in ("json", "html", "markdown"):
+            raise ValueError(f"Unsupported format: {format}")  # 格式校验在副作用前
+
         output_path.mkdir(parents=True, exist_ok=True)
 
-        if format == "json":
+        if fmt == "json":
             file_path = output_path / "test_report.json"
             with open(file_path, "w", encoding="utf-8") as f:
                 json.dump(report.to_dict(), f, ensure_ascii=False, indent=2)
             return file_path
 
-        elif format == "html":
+        elif fmt == "html":
             file_path = output_path / "test_report.html"
             html_content = await self._generate_html_report(report)
             file_path.write_text(html_content, encoding="utf-8")
             return file_path
 
-        elif format == "markdown":
+        elif fmt == "markdown":
             file_path = output_path / "test_report.md"
             markdown_content = await self._generate_markdown_report(report)
             file_path.write_text(markdown_content, encoding="utf-8")
             return file_path
-
-        else:
-            raise ValueError(f"Unsupported format: {format}")
 
     async def _generate_html_report(self, report: TestReport) -> str:
         """Generate HTML report.
