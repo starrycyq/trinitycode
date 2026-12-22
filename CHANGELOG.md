@@ -4,6 +4,14 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第十一批：core/exceptions.py 5 红（2026-12-22）
+
+handle_error 缺口（5 红全为真发现）：
+- **filename=None 丢信息**：FileNotFoundError/PermissionError 手动 raise（无 filename）时 message 变 "File not found: None"，原始错误文本被丢弃——filename 缺失时 fallback str(error)
+- **context 别名污染**：details = context or {} 共享调用方 dict，错误对象后续写 details 污染调用方——拷贝隔离
+
+实测：exceptions 产物 6/6 全绿，全套 264 全绿。
+
 ### 自举裁决第十批：config/simple_wizard.py 8 红 + 隐藏红暴露（2026-12-22）
 
 最初 8 红 + KeyboardInterrupt 中断暴露的隐藏红（原先测试根本没跑完）：

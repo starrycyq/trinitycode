@@ -186,17 +186,21 @@ def handle_error(error: Exception, context: dict[str, Any] | None = None) -> Tri
     if isinstance(error, TrinityCodeError):
         return error
 
-    details = context or {}
+    # 拷贝调用方 context——错误对象后续写 details 不污染调用方（不共享可变状态）
+    details = dict(context) if context else {}
 
     if isinstance(error, FileNotFoundError):
+        # filename 为 None（手动 raise）时保留原始错误信息，不产生 "None"
+        target = error.filename if error.filename else str(error)
         return FileOperationError(
-            message=f"File not found: {error.filename}",
+            message=f"File not found: {target}",
             details=details,
             cause=error,
         )
     elif isinstance(error, PermissionError):
+        target = error.filename if error.filename else str(error)
         return FileOperationError(
-            message=f"Permission denied: {error.filename}",
+            message=f"Permission denied: {target}",
             details=details,
             cause=error,
         )
