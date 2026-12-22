@@ -6,6 +6,9 @@ Strategies are selected based on complexity metrics and code characteristics.
 
 from __future__ import annotations
 
+import ast
+import re
+
 from trinitycode.domain.models import (
     CodeSegment,
     ComplexityMetrics,
@@ -229,6 +232,9 @@ class StrategySelector:
     def _is_simple_accessor(self, func_name: str, source_code: str) -> bool:
         """Check if function is a simple getter/setter.
 
+        AST 判定——函数体只能由 Return/Assign 组成；
+        含 If/Raise/For/While 等控制逻辑（含比较算子包装的 "="）即非简单。
+
         Args:
             func_name: Function name
             source_code: Function source code
@@ -236,24 +242,37 @@ class StrategySelector:
         Returns:
             True if function is a simple accessor
         """
-        # Check if function name suggests it's an accessor
         is_getter = func_name.startswith(("get_", "is_", "has_", "can_", "should_"))
         is_setter = func_name.startswith("set_")
 
         if not (is_getter or is_setter):
             return False
 
-        # Check if it's really simple (just returns a value or sets a field)
-        lines = [line.strip() for line in source_code.split("\n") if line.strip()]
-        if len(lines) > 5:
+        if not source_code:
+            return False
+        try:
+            tree = ast.parse(source_code)
+        except (SyntaxError, ValueError):
             return False
 
-        # Check if it just returns or assigns a value
-        content = " ".join(lines).lower()
-        return "return" in content or "=" in content
+        funcs = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+        ]
+        if not funcs:
+            return False
+
+        for stmt in funcs[0].body:
+            # 只允许裸 return / 单一赋值——验证逻辑（if/raise）不是简单访问器
+            if not isinstance(stmt, ast.Return | ast.Assign | ast.AnnAssign):
+                return False
+        return True
 
     def _has_side_effects(self, source_code: str) -> bool:
         """Check if code has side effects.
+
+        词边界匹配（rewrite 不误中 write），大小写不敏感，None 容错。
 
         Args:
             source_code: Source code to check
@@ -261,24 +280,20 @@ class StrategySelector:
         Returns:
             True if code has side effects
         """
-        side_effect_indicators = [
-            "open(",
-            "requests.",
-            "print(",
-            "write(",
-            "save(",
-            "delete(",
-            "create(",
-            "update(",
-            "insert(",
-            "execute(",
-            "commit(",
-        ]
+        if not source_code or not isinstance(source_code, str):
+            return False
 
-        return any(indicator in source_code for indicator in side_effect_indicators)
+        pattern = re.compile(
+            r"\b(open|print|write|save|delete|create|update|insert|execute|commit)\("
+            r"|\brequests\.",
+            re.IGNORECASE,
+        )
+        return bool(pattern.search(source_code))
 
     def _has_exception_handling(self, source_code: str) -> bool:
         """Check if code has exception handling.
+
+        AST 判定——注释/字符串字面量中的 "try:" 文本不误判，None 容错。
 
         Args:
             source_code: Source code to check
@@ -286,7 +301,13 @@ class StrategySelector:
         Returns:
             True if code has exception handling
         """
-        return "try:" in source_code or "except:" in source_code
+        if not source_code or not isinstance(source_code, str):
+            return False
+        try:
+            tree = ast.parse(source_code)
+        except (SyntaxError, ValueError):
+            return False
+        return any(isinstance(node, ast.Try) for node in ast.walk(tree))
 
 
 class StrategyAnalyzer:
@@ -316,20 +337,25 @@ class StrategyAnalyzer:
         # Select strategy
         strategy = await self.selector.select_strategy(segment, metrics, test_types, priority)
 
+        strategy_details = {
+            "strategy_type": strategy.strategy_type.value,
+            "priority": strategy.priority.value,
+            "include_boundary_tests": strategy.include_boundary_tests,
+            "include_property_based": strategy.include_property_based,
+            "include_mutation_testing": strategy.include_mutation_testing,
+            "max_test_cases": strategy.max_test_cases,
+            "temperature": strategy.temperature,
+        }
+
+        to_dict = getattr(strategy, "to_dict", None)
+        selected_strategy = to_dict() if callable(to_dict) else dict(strategy_details)
+
         return {
             "segment_name": segment.name,
             "file_path": str(segment.file),
-            "selected_strategy": strategy.to_dict(),
+            "selected_strategy": selected_strategy,
             "strategy_confidence": strategy.confidence,
-            "strategy_details": {
-                "strategy_type": strategy.strategy_type.value,
-                "priority": strategy.priority.value,
-                "include_boundary_tests": strategy.include_boundary_tests,
-                "include_property_based": strategy.include_property_based,
-                "include_mutation_testing": strategy.include_mutation_testing,
-                "max_test_cases": strategy.max_test_cases,
-                "temperature": strategy.temperature,
-            },
+            "strategy_details": strategy_details,
         }
 
     async def analyze_segments(

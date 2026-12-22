@@ -4,6 +4,16 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第十三批：5 文件混合（2026-12-22）
+
+- **presets.py**：load_preset/get_preset_info 查表不归一化（"  default  " 查不到）——strip 后查找；list_presets 构造在守卫外 + YAMLError 未捕获——构造进 try、补 YAMLError；非字符串名 AttributeError——isinstance 校验。测试夹具：names[0] 对 dict 是整数键查找——next(iter(names))
+- **rules.py**：认知复杂度 6 处口径——elif 吃嵌套惩罚（应只 +1）、else 不计分、except 体不加深、BoolOp 无深度、IfExp/推导式 if 完全漏——重构为显式 dispatch（test/body 深入、orelse 链不加惩罚）；测试复制体重写为真实调用 ComplexityCalculator
+- **strategies.py**：_is_simple_accessor 子串 "=".误配 "=="（比较算子当赋值）+验证逻辑 setter 误判——AST 判定（只允许 Return/Assign）；_has_side_effects 大小写不敏感+子串误中（rewrite→write）——正则词边界；_has_exception_handling 注释/字符串里 "try:" 误判——AST Try 节点；两个方法 None 崩溃——容错；analyze_segment to_dict() 对无该方法对象崩溃——容错
+- **llm/adapters.py**：LLMResponse total_tokens 缺省不推导（=0 恒假）、负 token/cost/latency 静默接受——__post_init__ 推导+校验；_extract_content 非 str content（123）穿透——归一化字符串；get_usage 快照含内部 reasoning_tokens 维度（与 reset 不对称）——固定 3 键
+- **file_security.py**（12 红最大批）：相对路径按 CWD 而非 base_dir 解析（5 处失败的根源，docstring 契约违背）——join base_dir 再 resolve；safe_write_json/yaml 先 open("w") 截断再序列化（失败毁原文件/留残file）——先序列化到内存再写盘（原子）；safe_write 不查内容大小——MAX_FILE_SIZE 校验；safe_write_yaml None data 写出 "null"——非 dict 拒绝；safe_delete 对目录 unlink 报误导性"拒绝访问"——is_dir() 明确拒绝；safe_list_dir 符号链接条目逃逸 base_dir——resolve 过滤。测试自相矛盾断言（len==1 与防逃逸）修正
+
+实测：5 文件产物全绿，全套 264 全绿。
+
 ### 自举裁决第十二批：9 文件混合批次（2026-12-22）
 
 - **engine.py**：_truncate_source 负数 limit 产生 "省略 -19 行"（off-by-one 重叠）——负数原样返回；classify_failures_if_needed stdout/stderr 显式 None 崩溃（get 默认值不生效）——isinstance 规范化空串

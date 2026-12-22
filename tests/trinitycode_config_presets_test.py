@@ -99,7 +99,7 @@ def test_get_preset_info_whitespace_padded_name_is_normalized():
     names = list_presets()
     if not names:
         pytest.skip("no presets available")
-    name = names[0]
+    name = next(iter(names))  # list_presets 返回 dict——取首个键而非 names[0]（整数键查找）
     expected = get_preset_info(name)
     assert isinstance(expected, dict)
     assert expected != {}

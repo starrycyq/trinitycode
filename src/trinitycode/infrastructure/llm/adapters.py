@@ -32,6 +32,19 @@ class LLMResponse:
     cost: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # 负数拒绝——token/耗时/成本都是物理非负量，负值污染统计
+        for field_name in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens"):
+            if getattr(self, field_name) < 0:
+                raise ValueError(f"{field_name} 不能为负数，实际 {getattr(self, field_name)}")
+        if self.latency_ms < 0:
+            raise ValueError(f"latency_ms 不能为负数，实际 {self.latency_ms}")
+        if self.cost < 0:
+            raise ValueError(f"cost 不能为负数，实际 {self.cost}")
+        # total_tokens 缺省时由 prompt + completion 推导（未显式给出时统计自洽）
+        if self.total_tokens == 0:
+            self.total_tokens = self.prompt_tokens + self.completion_tokens
+
 
 class BaseAdapter(ABC):
     """LLM 适配器基类。
@@ -127,8 +140,12 @@ class BaseAdapter(ABC):
         pass
 
     def get_usage(self) -> dict:
-        """获取使用统计。"""
-        return self._total_usage.copy()
+        """获取使用统计（快照拷贝，不含内部 reasoning_tokens 维度）。"""
+        return {
+            "prompt_tokens": self._total_usage.get("prompt_tokens", 0),
+            "completion_tokens": self._total_usage.get("completion_tokens", 0),
+            "calls": self._total_usage.get("calls", 0),
+        }
 
     def reset_usage(self) -> None:
         """重置使用统计。"""
@@ -154,4 +171,8 @@ class BaseAdapter(ABC):
         content = message.get("content")
         if not content and "reasoning_content" in message:
             content = message["reasoning_content"]
-        return content if content is not None else ""
+        if content is None:
+            return ""
+        if not isinstance(content, str):
+            return str(content)  # 非 str（如 int）——归一化为字符串
+        return content

@@ -11,6 +11,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from trinitycode.core.file_security import SecureFileOperations
 
 logger = logging.getLogger(__name__)
@@ -286,11 +288,11 @@ def load_preset(name: str) -> dict[str, Any] | None:
     Raises:
         ValueError: If name is empty
     """
-    if not name or not name.strip():
+    if not isinstance(name, str) or not name.strip():
         raise ValueError("Preset name cannot be empty")
     manager = PresetManager()
     try:
-        return manager.get_preset(name)
+        return manager.get_preset(name.strip())  # 归一化后查找（带空白合法名查不到）
     except (KeyError, OSError):
         return None
 
@@ -301,11 +303,11 @@ def list_presets() -> dict[str, dict[str, Any]]:
     Returns:
         Dictionary of preset configurations
     """
-    manager = PresetManager()
     try:
+        manager = PresetManager()  # 构造也在守卫内（自定义预设目录不可读/损坏 YAML 均降级）
         result = manager.list_presets()
         return result if isinstance(result, dict) else {}
-    except (OSError, KeyError):
+    except (OSError, KeyError, yaml.YAMLError):
         return {}
 
 
@@ -321,10 +323,10 @@ def get_preset_info(name: str) -> dict[str, str] | None:
     Raises:
         ValueError: If name is empty
     """
-    if not name or not name.strip():
+    if not isinstance(name, str) or not name.strip():
         raise ValueError("Preset name cannot be empty")
     manager = PresetManager()
     try:
-        return manager.get_preset_info(name)
-    except (KeyError, OSError):
+        return manager.get_preset_info(name.strip())  # 归一化后查找
+    except (KeyError, OSError, ValueError):
         return None

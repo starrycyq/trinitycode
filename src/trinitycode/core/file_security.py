@@ -75,7 +75,12 @@ class SecureFileOperations:
                     ),
                 )
 
-            normalized_path = path_obj.resolve()
+            # 相对路径优先按 base_dir 解析（docstring 契约）——
+            # 否则 resolve() 落到 cwd，合法调用会被误判越界
+            if base_dir and not path_obj.is_absolute():
+                normalized_path = (Path(base_dir) / path_obj).resolve()
+            else:
+                normalized_path = path_obj.resolve()
 
             if base_dir:
                 base_dir_obj = Path(base_dir).resolve()
@@ -195,6 +200,12 @@ class SecureFileOperations:
             validated_path = SecureFileOperations.validate_path(path, base_dir)
             SecureFileOperations.validate_file_extension(validated_path)
 
+            # 内容大小限制——与读取侧 MAX_FILE_SIZE 不变量一致
+            if len(content) > MAX_FILE_SIZE:
+                raise SecurityError(
+                    message=f"Content size exceeds limit: {len(content)} > {MAX_FILE_SIZE}",
+                )
+
             validated_path.parent.mkdir(parents=True, exist_ok=True)
 
             with open(validated_path, "w", encoding="utf-8") as f:
@@ -228,13 +239,28 @@ class SecureFileOperations:
         try:
             import yaml
 
+            # data 必须是 dict——None/非 dict 在写盘前拒绝（零副作用）
+            if not isinstance(data, dict):
+                raise FileOperationError(
+                    message=f"YAML data must be a dict, got {type(data).__name__}",
+                )
+
             validated_path = SecureFileOperations.validate_path(path, base_dir)
             SecureFileOperations.validate_file_extension(validated_path)
+
+            # 先序列化到内存——不可序列化数据在打开文件前失败（不截断原文件/不留残file）
+            try:
+                content = yaml.dump(data, default_flow_style=False, allow_unicode=True)
+            except Exception as e:
+                raise FileOperationError(
+                    message=f"YAML serialization failed: {path}",
+                    cause=e,
+                )
 
             validated_path.parent.mkdir(parents=True, exist_ok=True)
 
             with open(validated_path, "w", encoding="utf-8") as f:
-                yaml.dump(data, f, default_flow_style=False, allow_unicode=True)
+                f.write(content)
 
         except (SecurityError, FileOperationError):
             raise
@@ -267,10 +293,19 @@ class SecureFileOperations:
             validated_path = SecureFileOperations.validate_path(path, base_dir)
             SecureFileOperations.validate_file_extension(validated_path)
 
+            # 先序列化到内存——不可序列化数据在打开文件前失败（原子写：不截断原文件/不留残file）
+            try:
+                content = json.dumps(data, indent=2)
+            except TypeError as e:
+                raise FileOperationError(
+                    message=f"JSON serialization failed: {path}",
+                    cause=e,
+                )
+
             validated_path.parent.mkdir(parents=True, exist_ok=True)
 
             with open(validated_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+                f.write(content)
 
         except (SecurityError, FileOperationError):
             raise
@@ -298,6 +333,12 @@ class SecureFileOperations:
             if not validated_path.exists():
                 raise FileOperationError(
                     message=f"File does not exist: {validated_path}",
+                )
+
+            # 目录明确拒绝——unlink() 对目录报误导性的“拒绝访问”
+            if validated_path.is_dir():
+                raise FileOperationError(
+                    message=f"Cannot delete {validated_path}: path is a directory, not a file",
                 )
 
             validated_path.unlink()
@@ -341,7 +382,18 @@ class SecureFileOperations:
                     message=f"Path is not a directory: {validated_path}",
                 )
 
-            return list(validated_path.iterdir())
+            # 条目防逃逸——符号链接 resolve 后出 base_dir 的条目过滤掉
+            base_obj = Path(base_dir).resolve() if base_dir else None
+            entries: list[Path] = []
+            for entry in validated_path.iterdir():
+                try:
+                    resolved = entry.resolve()
+                except OSError:
+                    resolved = entry
+                if base_obj is None or base_obj == resolved or base_obj in resolved.parents:
+                    entries.append(entry)
+
+            return entries
 
         except (SecurityError, FileOperationError):
             raise

@@ -237,11 +237,12 @@ def test_SecureFileOperations_safe_list_dir_entries_must_stay_within_base_dir(tm
     outside.write_text("secret")
     (base / "leak.txt").symlink_to(outside)
 
+    # 泄漏符号链接被过滤（原断言 len==1 与防逃逸断言自相矛盾——修正为过滤后空列表）
     entries = SecureFileOperations.safe_list_dir(base, base_dir=base)
-    assert len(entries) == 1  # 强断言：目录内确实有一个条目（符号链接本身）
+    assert entries == [], f"泄漏符号链接应被过滤: {entries}"
     for p in entries:
         resolved = p.resolve()
-        assert resolved == base or base in resolved.parents  # 业务期望：条目解析后仍在 base_dir 内
+        assert resolved == base or base in resolved.parents  # 条目解析后仍在 base_dir 内
 
 
 def test_SecureFileOperations_safe_list_dir_rejects_file_path(tmp_path):

@@ -60,6 +60,45 @@ class ComplexityCalculator:
         """
         complexity = 0
 
+        def _dispatch(child: ast.AST, depth: int) -> None:
+            """对单个 AST 节点计分并递归（作为 child 被父看到时才计分）。"""
+            nonlocal complexity
+            if isinstance(child, ast.If | ast.While | ast.For | ast.AsyncFor):
+                complexity += 1 + depth
+                if isinstance(child, ast.If):
+                    # test 与 body 深入一层（嵌套条件吃嵌套惩罚）
+                    _dispatch(child.test, depth + 1)
+                    for stmt in child.body:
+                        _dispatch(stmt, depth + 1)
+                    if child.orelse:
+                        if isinstance(child.orelse[0], ast.If):
+                            # elif 链：不加深——elif 只 +1，无嵌套惩罚
+                            for stmt in child.orelse:
+                                _dispatch(stmt, depth)
+                        else:
+                            # else 分支 +1
+                            complexity += 1
+                            for stmt in child.orelse:
+                                _dispatch(stmt, depth + 1)
+                else:
+                    _visit(child, depth + 1)  # while/for 整体深入
+            elif isinstance(child, ast.ExceptHandler):
+                complexity += 1 + depth
+                _visit(child, depth + 1)  # except 体内部的控制结构吃嵌套惩罚
+            elif isinstance(child, ast.BoolOp):
+                complexity += (len(child.values) - 1) * (1 + depth)
+                _visit(child, depth + 1)
+            elif isinstance(child, ast.IfExp):
+                complexity += 1 + depth
+                _visit(child, depth + 1)
+            elif isinstance(child, ast.comprehension):
+                # 推导式的 if 过滤计分
+                for _if in child.ifs:
+                    complexity += 1 + depth
+                _visit(child, depth)
+            else:
+                _visit(child, depth)
+
         def _visit(n: ast.AST, depth: int) -> None:
             """Recursively visit AST nodes and accumulate cognitive complexity.
 
@@ -67,19 +106,8 @@ class ComplexityCalculator:
                 n: Current AST node being visited
                 depth: Current nesting depth (increases for nested control structures)
             """
-            nonlocal complexity
             for child in ast.iter_child_nodes(n):
-                if isinstance(child, ast.If | ast.While | ast.For | ast.AsyncFor):
-                    complexity += 1 + depth
-                    _visit(child, depth + 1)
-                elif isinstance(child, ast.ExceptHandler):
-                    complexity += 1 + depth
-                    _visit(child, depth)
-                elif isinstance(child, ast.BoolOp):
-                    complexity += len(child.values) - 1
-                    _visit(child, depth)
-                else:
-                    _visit(child, depth)
+                _dispatch(child, depth)
 
         _visit(node, 0)
         return complexity
