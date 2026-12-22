@@ -506,6 +506,9 @@ def load_config(project_path: Path) -> dict[str, Any] | None:
         return None
     try:
         with open(config_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None  # 顶层非 dict（list/str）不是有效配置
+        return data
     except Exception:
         return None

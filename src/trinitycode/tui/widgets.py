@@ -55,6 +55,8 @@ NODE_TYPE_KEYWORDS = {
 
 def classify_node(node_id: str) -> str:
     """根据节点 ID 分类。返回 analysis/generation/execution/repair/other。"""
+    if not isinstance(node_id, str):
+        return "other"  # None/非字符串——非法 ID，归为其他不崩溃
     node_id_lower = node_id.lower()
     for ntype, keywords in NODE_TYPE_KEYWORDS.items():
         for kw in keywords:

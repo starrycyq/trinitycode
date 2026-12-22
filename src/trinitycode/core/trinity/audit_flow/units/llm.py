@@ -69,25 +69,30 @@ def _code_digest(code: str) -> str:
     if not code or not code.strip():
         return ""
     lines = code.split("\n")
-    head = "\n".join(lines[:_CODE_HEAD_LINES])
-    tail = "\n".join(lines[-_CODE_HEAD_LINES:]) if len(lines) > _CODE_HEAD_LINES else ""
+    # 头尾重叠（len ≤ 2×HEAD）时给全文——省略数为负的 bug（21 行输出「省略 -19 行」）
+    if len(lines) > 2 * _CODE_HEAD_LINES:
+        head = "\n".join(lines[:_CODE_HEAD_LINES])
+        tail = "\n".join(lines[-_CODE_HEAD_LINES:])
+        body = f"{head}\n…（省略 {len(lines) - 2 * _CODE_HEAD_LINES} 行）…\n{tail}"
+    else:
+        body = code
     skeleton: list[str] = []
     seen: set[str] = set()
     for line in lines:
+        if line[:1] in (" ", "\t"):
+            continue  # 缩进行——嵌套 def/方法不是顶层符号（docstring 契约）
         s = line.strip()
         for pat in ("def ", "function ", "func ", "fn ", "pub fn ",
                     "class ", "test \""):
             if s.startswith(pat) and len(s.split()) > 0:
-                name = s.split()[1].lstrip("\"'") if len(s.split()) > 1 else s
+                name = s.split()[1].split("(")[0].split(":")[0].lstrip("\"'") if len(s.split()) > 1 else s
                 if name and name not in seen and not name.startswith("("):
                     seen.add(name)
                     skeleton.append(f"- {name}")
                 break
         if len(skeleton) >= 30:
             break
-    parts = [head]
-    if len(lines) > _CODE_HEAD_LINES:
-        parts.append(f"\n…（省略 {len(lines) - 2 * _CODE_HEAD_LINES} 行）…\n{tail}")
+    parts = [body]
     if skeleton:
         parts.append(f"\n## 代码骨架（{len(skeleton)} 个顶层符号）\n" + "\n".join(skeleton))
     return "\n".join(parts)
@@ -196,6 +201,7 @@ async def feedback_fix(
         exec_result.get("stderr", ""),
         file_path,
     )
+    all_findings = list(findings)  # 各轮发现的并集——中间轮次的 bug 不丢
     if exec_error and not test_errors:
         test_errors = [exec_error]
 
@@ -231,7 +237,10 @@ async def feedback_fix(
             exec_result.get("stderr", ""),
             file_path,
         )
+        for f in findings:
+            if f not in all_findings:
+                all_findings.append(f)  # 中间轮发现累积，不被下一轮覆盖
         if exec_error and not test_errors:
             test_errors = [exec_error]
 
-    return test_code, exec_result, findings, test_errors
+    return test_code, exec_result, all_findings, test_errors

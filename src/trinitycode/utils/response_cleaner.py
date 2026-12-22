@@ -131,9 +131,9 @@ class ResponseCleaner:
                     # Pattern with language specifier
                     code = code[-1]
 
-                # Only return if it looks like code
-                if self._looks_like_code(code):
-                    return code
+                # fence 本身就是明确的代码意图——直接返回
+                # （print('hi') 这类简单代码没有 import/def/braces，过 _looks_like_code 会被误丢）
+                return code
 
         return None
 
@@ -406,7 +406,9 @@ def clean_llm_response(response: str, language: str = "python") -> str:
     """
     if not isinstance(response, str):
         raise TypeError(f"response must be str, got {type(response).__name__}")
-    if not language:
+    if not isinstance(language, str):
+        raise TypeError(f"language must be str, got {type(language).__name__}")
+    if not language.strip():
         raise ValueError("language cannot be empty")
     return _cleaner.clean(response, language)
 

@@ -95,8 +95,19 @@ class ScenarioAnalyzer:
 
             tree = ast.parse(source_code)
 
+            # 类内方法（含 async）由 _analyze_class 统一登记——
+            # ast.walk 会把方法也当 FunctionDef，避免同一方法重复登记（function + method 各一条）
+            class_method_ids: set[int] = set()
             for node in ast.walk(tree):
-                if isinstance(node, ast.FunctionDef):
+                if isinstance(node, ast.ClassDef):
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            class_method_ids.add(id(item))
+
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if id(node) in class_method_ids:
+                        continue  # 类方法走 _analyze_class
                     scenario = self._analyze_function(node, source_code, file_path)
                     if scenario:
                         scenarios.append(scenario)

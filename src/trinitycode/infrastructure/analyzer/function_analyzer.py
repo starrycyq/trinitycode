@@ -32,6 +32,11 @@ class FunctionType(str, Enum):
     UTILITY = "utility"  # 辅助函数
     UNKNOWN = "unknown"
 
+    def __str__(self) -> str:
+        # Python<3.11 str(Enum) 会返回 "FunctionType.CALCULATOR"——
+        # 它被当作字符串使用（日志/序列化/拼接），必须产出裸值
+        return self.value
+
 
 class RiskLevel(str, Enum):
     """风险级别。"""
@@ -40,6 +45,9 @@ class RiskLevel(str, Enum):
     MEDIUM = "medium"  # 中等复杂度或影响
     HIGH = "high"  # 复杂逻辑或关键路径
     CRITICAL = "critical"  # 安全、财务或安全关键
+
+    def __str__(self) -> str:
+        return self.value
 
 
 @dataclass
@@ -50,6 +58,18 @@ class BusinessRule:
     condition: str | None = None
     consequence: str | None = None
     location: tuple[int, int] | None = None  # (start_line, end_line)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError("BusinessRule.description must be a non-empty string")
+        if self.location is not None:
+            start, end = self.location
+            if not isinstance(start, int) or not isinstance(end, int) or start < 1 or end < 1:
+                raise ValueError(f"BusinessRule.location 行号必须 >= 1，实际 {self.location}")
+            if end < start:
+                raise ValueError(
+                    f"BusinessRule.location 区间错乱（start={start} > end={end}），必须满足 1 <= start <= end"
+                )
 
 
 @dataclass
@@ -62,6 +82,10 @@ class DataFlow:
     output_name: str | None = None
     output_type: str | None = None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.input_name, str) or not self.input_name.strip():
+            raise ValueError("DataFlow.input_name must be a non-empty string")
+
 
 @dataclass
 class ExecutionPath:
@@ -72,6 +96,12 @@ class ExecutionPath:
     steps: list[str] = field(default_factory=list)
     outcome: str | None = None
     is_exception_path: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("ExecutionPath.name must be a non-empty string")
+        if self.is_exception_path and not self.outcome:
+            raise ValueError("ExecutionPath 异常路径必须提供 outcome（如抛出的异常类型）")
 
 
 @dataclass
@@ -91,7 +121,7 @@ class FunctionAnalysis:
     assumptions: list[str]  # 代码假设
 
     def to_dict(self) -> dict[str, Any]:
-        """转换为字典。"""
+        """转换为字典——全部字段无损序列化，列表拷贝（快照与对象状态隔离）。"""
         return {
             "function_name": self.function_name,
             "function_type": self.function_type.value,
@@ -101,22 +131,23 @@ class FunctionAnalysis:
                 for r in self.business_rules
             ],
             "data_flows": [
-                {"input": f.input_name, "transformations": f.transformations}
+                {"input": f.input_name, "transformations": list(f.transformations)}
                 for f in self.data_flows
             ],
             "execution_paths": [
                 {
                     "name": p.name,
                     "condition": p.condition,
-                    "steps": p.steps,
+                    "steps": list(p.steps),
                     "outcome": p.outcome,
                 }
                 for p in self.execution_paths
             ],
             "risk_level": self.risk_level.value,
-            "test_scenarios": self.test_scenarios,
-            "dependencies": self.dependencies,
-            "side_effects": self.side_effects,
+            "test_scenarios": list(self.test_scenarios),
+            "dependencies": list(self.dependencies),
+            "side_effects": list(self.side_effects),
+            "assumptions": list(self.assumptions),
         }
 
 

@@ -171,6 +171,8 @@ def _truncate_source(src: str, limit: int = 8000, complexity: int = 0) -> str:
     """
     if complexity > 25:
         limit = max(limit, len(src))  # mega 函数：全给
+    if limit < 0:
+        return src  # 负数 limit 无效——原样返回，不截断
     if len(src) <= limit:
         return src
     return src[:limit] + f"\n    # ⚠ 源码已截断（{len(src)} 字符，只展示前 {limit}）——完整源码见文件"
@@ -631,7 +633,15 @@ async def run_strategy(
 
 
 def classify_failures_if_needed(exec_result: dict, file_path: str, language: str = "python"):
-    """strip 后重新分类（从 rules 单元取，避免引擎顶层再 import 一堆）。"""
+    """strip 后重新分类（从 rules 单元取，避免引擎顶层再 import 一堆）。
+
+    stdout/stderr 缺失或显式 None 都按空串传（None 会让分类器崩溃）。
+    """
+    stdout = exec_result.get("stdout")
+    stderr = exec_result.get("stderr")
     return classify_failures_for(
-        language, exec_result.get("stdout", ""), exec_result.get("stderr", ""), file_path,
+        language,
+        stdout if isinstance(stdout, str) else "",
+        stderr if isinstance(stderr, str) else "",
+        file_path,
     )

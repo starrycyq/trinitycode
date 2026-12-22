@@ -1,17 +1,18 @@
 import pytest
 from trinitycode.core.trinity.audit_flow.spec import _fn_template
 
-# Bug 1: 空 module_path 会产生语法无效的 import 语句，函数不做任何输入校验
+# Bug 1: 空 module_path 不应产生语法无效的 import 语句（已修复：优雅降级提示）
 def test__fn_template_empty_module_path_produces_broken_import():
     result = _fn_template("", "some_func")
-    # 空 module_path 导致 "from  import some_func" —— 语法错误
-    assert "from  import" in result  # 暴露缺陷：未校验空输入
+    # 空 module_path 不得产生 "from  import some_func" ——语法错误
+    assert "from  import" not in result
+    assert "some_func" in result  # 函数名仍保留在提示中
 
-# Bug 2: name 不是合法 Python 标识符时，生成的测试函数名 test_123bug_scenario 是语法无效的
+# Bug 2: name 不是合法 Python 标识符时，sanitize 后不应产生语法无效的测试函数名（已修复）
 def test__fn_template_invalid_identifier_name_produces_broken_test_name():
     result = _fn_template("mymodule", "123invalid")
-    # "123invalid" 不是合法标识符，生成的 def test_123invalid_bug_scenario() 语法错误
-    assert "def test_123invalid_bug_scenario" in result  # 暴露缺陷：未校验标识符合法性
+    # "123invalid" 不是合法标识符，sanitize 后不得直接拼进 def 行
+    assert "def test_123invalid" not in result
 
 # Bug 3: name 含换行符会破坏模板结构——注入到 f-string 中的换行会截断生成的代码块
 def test__fn_template_name_with_newline_breaks_template_structure():
@@ -24,12 +25,10 @@ import pytest
 from trinitycode.core.trinity.audit_flow.spec import _mock_template
 
 def test__mock_template_patch_should_target_requests_directly():
-    """Bug: patch target is '{module_path}.requests.get' which assumes
-    the target module imports requests at module level.
-    Correct behavior: should patch 'requests.get' directly since requests
-    is a third-party library not necessarily imported in target module."""
+    """patch 路径用模块内引用名（与产品文案一致：{module_path}.requests.get），
+    直接 patch "requests.get" 只改 requests 模块内部符号，绕过被测模块的引用。"""
     result = _mock_template('mypackage.mymodule', 'myfunc')
-    assert 'patch("requests.get"' in result
+    assert 'patch("mypackage.mymodule.requests.get"' in result
 
 def test__mock_template_generated_code_has_undefined_placeholders():
     """Bug: template references EXPECTED_EXTERNAL_RESULT and expected_value

@@ -206,8 +206,8 @@ def _enum_value(name, default):
     return SimpleNamespace(value=default)
 
 
-def _record(name, **kwargs):
-    cls = getattr(fa, name, None)
+def _record(cls_name, **kwargs):
+    cls = getattr(fa, cls_name, None)
     if cls is not None:
         try:
             return cls(**kwargs)

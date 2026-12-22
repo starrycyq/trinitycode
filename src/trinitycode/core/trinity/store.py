@@ -161,22 +161,32 @@ class PromptConstructor:
         def replace_each(match):
             var_name = match.group(1)
             content = match.group(2)
-            if var_name in variables and isinstance(variables[var_name], list):
-                items = []
-                for item in variables[var_name]:
+            if var_name in variables:
+                value = variables[var_name]
+                # 序列（list/tuple）逐项；标量按单项渲染（内容不丢失）
+                if isinstance(value, (list, tuple)):
+                    items = value
+                elif isinstance(value, (str, int, float, bool)):
+                    items = [value]
+                else:
+                    return ""
+                rendered = []
+                for item in items:
                     item_content = content.replace("{{this}}", str(item))
-                    items.append(item_content)
-                return "\n".join(items)
+                    rendered.append(item_content)
+                return "\n".join(rendered)
             return ""
         result = re.sub(pattern_each, replace_each, result, flags=re.DOTALL)
         
-        # 处理简单变量 {{var}}
-        pattern_var = r'\{\{(\w+)\}\}'
+        # 处理简单变量 {{var}}（名字 strip——兼容 "{{ name }}" 带空格写法）
+        pattern_var = r'\{\{(\s*\w+\s*)\}\}'
         def replace_var(match):
-            var_name = match.group(1)
+            var_name = match.group(1).strip()
             if var_name in variables:
                 value = variables[var_name]
-                if isinstance(value, (dict, list)):
+                if value is None:
+                    return ""  # None 渲染为空串，不注入字面量 "None"
+                if isinstance(value, (dict, list, tuple)):
                     return json.dumps(value, ensure_ascii=False, indent=2)
                 return str(value)
             return match.group(0)

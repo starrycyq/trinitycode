@@ -73,7 +73,7 @@ class SmartDetector:
         if total_lines < 1000:
             size_category = "small"
             size_description = "小型项目 (<1000行)"
-        elif total_lines < 10000:
+        elif total_lines <= 10000:
             size_category = "medium"
             size_description = "中型项目 (1000-10000行)"
         else:

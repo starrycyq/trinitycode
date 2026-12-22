@@ -325,24 +325,26 @@ def test_classify_failures_if_needed_missing_keys_defaults_to_empty():
         assert result == {'category': 'ok'}
 
 def test_classify_failures_if_needed_none_stdout_value():
+    # 显式 None 与缺失键同样规范化为空串（与 normalizes_explicit_none_output 统一）
     with patch('trinitycode.core.trinity.audit_flow.engine.classify_failures_for') as mock:
         mock.return_value = {'category': 'ok'}
         exec_result = {'stdout': None, 'stderr': None}
         classify_failures_if_needed(exec_result, '/a/b.py', 'python')
         args = mock.call_args[0]
-        assert args[1] is None
-        assert args[2] is None
+        assert args[1] == ''
+        assert args[2] == ''
         assert args[0] == 'python'
         assert args[3] == '/a/b.py'
 
 def test_classify_failures_if_needed_none_stdout_passes_none_not_empty():
+    # 同上：None 规范化为空串（轮间矛盾裁决——空串语义更稳，None 会让分类器崩溃）
     with patch('trinitycode.core.trinity.audit_flow.engine.classify_failures_for') as mock:
         mock.return_value = {'category': 'ok'}
         exec_result = {'stdout': None, 'stderr': None}
         classify_failures_if_needed(exec_result, '/a/b.py', 'python')
         args = mock.call_args[0]
-        assert args[1] is None
-        assert args[2] is None
+        assert args[1] == ''
+        assert args[2] == ''
 
 import pytest
 from unittest.mock import patch

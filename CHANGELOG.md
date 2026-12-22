@@ -4,6 +4,21 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第十二批：9 文件混合批次（2026-12-22）
+
+- **engine.py**：_truncate_source 负数 limit 产生 "省略 -19 行"（off-by-one 重叠）——负数原样返回；classify_failures_if_needed stdout/stderr 显式 None 崩溃（get 默认值不生效）——isinstance 规范化空串
+- **spec.py**：async 模板导入 AsyncMock/patch 但 body 未用——补 mock 示例；空 module/非法标识符已优雅降级（改断言验证降级）；patch 路径与产品文案一致（改断言）
+- **store.py**：render 循环吞标量（"apple" 整段变空）、tuple 不渲染、变量名未 strip、tuple 走 str() 输出 "(1, 2)"、None 注入字面量——逐项修；测试复制体（嵌套函数复制，修源码无效）重写为真实调用 PromptConstructor.render
+- **audit_runner.py**：load_config 非 dict JSON（list/str）原样返回违反类型——校验返回 None
+- **units/llm.py**：_code_digest 负省略数（21 行输出"省略 -19 行"）——重叠时给全文；骨架名带参 "foo(x,y):"——截取裸名；缩进的嵌套 def/方法混入顶层骨架——缩进排除；feedback_fix 各轮 findings 被覆盖丢失——累积并集；测试缺 max_tokens（夹具）
+- **response_cleaner.py**：language 空白/非字符串绕过校验——类型+空白校验；fenced code 被 _looks_like_code 误丢（print('hi') 无 import/def/braces）——fence 本身即代码意图，直接返回
+- **smart_detector.py**：10000 行 off-by-one 判 large——medium（文档定义 1000-10000）
+- **widgets.py**：classify_node None/非字符串 .lower() 崩溃——归为 "other"
+- **scenario_analyzer.py**：类方法重复登记（ast.walk function + _analyze_class method 各一条）——类方法只走 _analyze_class；AsyncFunctionDef 完全漏——补齐
+- **function_analyzer.py**（23 红最大批）：str Enum 在 Python<3.11 str() 返回 "FunctionType.CALCULATOR"——补 __str__；BusinessRule 空描述/反向区间/非正行号无校验——__post_init__；DataFlow 空白 input_name、ExecutionPath 空 name/异常路径缺 outcome——__post_init__；to_dict 丢 assumptions、列表共享引用（快照污染）——补字段+拷贝
+
+实测：9 文件产物全绿，全套 264 全绿。
+
 ### 自举裁决第十一批：core/exceptions.py 5 红（2026-12-22）
 
 handle_error 缺口（5 红全为真发现）：

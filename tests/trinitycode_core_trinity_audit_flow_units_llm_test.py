@@ -95,6 +95,7 @@ async def test_feedback_fix_no_test_errors_keeps_original_code():
             validate_kwargs={},
             file_path="f.py",
             run_tests=run_tests,
+            max_tokens=100,
         )
     assert result[0] == "original"
     assert result[1] == exec_result
