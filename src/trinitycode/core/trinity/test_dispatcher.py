@@ -730,8 +730,8 @@ def scan_file(path: str) -> FileInfo | None:
         return None
 
     # 超过大小限制的文件直接跳过（防止大文件 OOM）
-    if p.stat().st_size > MAX_FILE_SIZE:
-        return None
+    if p.stat().st_size > 500_000:
+        return None  # >500KB 的病态大文件仍跳过（防 OOM）；50KB-500KB 交给 classify 走 chunk
 
     ext = p.suffix.lower()
     language = LANG_BY_EXT.get(ext)

@@ -186,6 +186,10 @@ def handle_error(error: Exception, context: dict[str, Any] | None = None) -> Tri
     if isinstance(error, TrinityCodeError):
         return error
 
+    # OSError 子类（IsADirectory/NotADirectory/FileExists）携带特定语义——透传不包装
+    if isinstance(error, (IsADirectoryError, NotADirectoryError, FileExistsError)):
+        return error  # type: ignore[return-value]
+
     # 拷贝调用方 context——错误对象后续写 details 不污染调用方（不共享可变状态）
     details = dict(context) if context else {}
 

@@ -56,7 +56,7 @@ class ConfigWizard:
         self._save_config(config)
 
         # 显示下一步
-        self._show_next_steps()
+        self._show_next_steps(config)
 
         return config
 
@@ -70,20 +70,41 @@ class ConfigWizard:
         print("第1步：配置 LLM API（不内置供应商，请填写你的接口信息）")
         print("-" * 60)
 
-        api_url = input("\n接口地址（OpenAI 兼容格式，如 https://api.example.com/v1/chat/completions）: ").strip()
+        try:
+            api_url = input("\n接口地址（OpenAI 兼容格式，如 https://api.example.com/v1/chat/completions）: ").strip()
+        except EOFError:
+            return {"api_url": "", "api_key": "", "model": ""}  # 非交互场景优雅退出
         while not api_url:
             print("  接口地址不能为空")
-            api_url = input("接口地址: ").strip()
+            try:
+                api_url = input("接口地址: ").strip()
+            except EOFError:
+                return {"api_url": "", "api_key": "", "model": ""}
+        # 校验 api_url 格式——必须以 http:// 或 https:// 开头
+        if not (api_url.startswith("http://") or api_url.startswith("https://")):
+            raise ValueError(f"api_url 必须以 http:// 或 https:// 开头，实际: {api_url}")
 
-        api_key = input("API Key: ").strip()
+        try:
+            api_key = input("API Key: ").strip()
+        except EOFError:
+            return {"api_url": api_url, "api_key": "", "model": ""}
         while not api_key:
             print("  API Key 不能为空")
-            api_key = input("API Key: ").strip()
+            try:
+                api_key = input("API Key: ").strip()
+            except EOFError:
+                return {"api_url": api_url, "api_key": "", "model": ""}
 
-        model = input("模型名（如 agnes-2.5-flash、deepseek-ai/DeepSeek-V4-Pro 等）: ").strip()
+        try:
+            model = input("模型名（如 agnes-2.5-flash、deepseek-ai/DeepSeek-V4-Pro 等）: ").strip()
+        except EOFError:
+            return {"api_url": api_url, "api_key": api_key, "model": ""}
         while not model:
             print("  模型名不能为空")
-            model = input("模型名: ").strip()
+            try:
+                model = input("模型名: ").strip()
+            except EOFError:
+                return {"api_url": api_url, "api_key": api_key, "model": ""}
 
         return {"api_url": api_url, "api_key": api_key, "model": model}
 
@@ -105,8 +126,8 @@ class ConfigWizard:
         while True:
             try:
                 choice = input("\n请选择 [1-4]: ").strip()
-            except EOFError:
-                return "quick"  # 非交互/管道场景优雅退出（默认 quick）
+            except (EOFError, KeyboardInterrupt):
+                return "quick"  # 非交互/中断场景优雅退出（默认 quick）
             if choice == "1":
                 return "quick"
             elif choice == "2":
@@ -135,8 +156,8 @@ class ConfigWizard:
         while True:
             try:
                 choice = input("\n请选择 [1-3]: ").strip()
-            except EOFError:
-                return None  # 非交互/管道场景优雅退出
+            except (EOFError, KeyboardInterrupt):
+                return "html"  # 非交互/中断场景回退默认 html（str 契约）
             if choice == "1":
                 return "html"
             elif choice == "2":
@@ -165,10 +186,10 @@ class ConfigWizard:
         # Save to config.json (without API keys, 通过 SecureFileOperations 安全写入)
         # llm_provider 已弃用——存 api_url/model（api_key 走 .env 不入 json）
         config_data = {
-            "api_url": config.get("api_url", ""),
-            "model": config.get("model", ""),
-            "use_case": config.get("use_case", ""),
-            "output_format": config.get("output_format", ""),
+            "api_url": config.get("api_url") or "",
+            "model": config.get("model") or "",
+            "use_case": config.get("use_case") or "",
+            "output_format": config.get("output_format") or "",
         }
 
         # Note: API keys are NOT saved to config file for security
@@ -194,7 +215,7 @@ class ConfigWizard:
         api_key 只入 .env（不入 config.json）；其余配置项全量落盘。
         """
         use_case = config.get("use_case", "")
-        output_format = config.get("output_format", "")
+        output_format = config.get("output_format") or "html"
 
         # Get preset configuration（未知 use_case 回退 quick）
         preset_config = self._get_preset_config(use_case)
@@ -231,7 +252,6 @@ class ConfigWizard:
         env_lines.append(f"TRINITYCODE_VALIDATE_TESTS={str(preset_config['validate_tests']).lower()}")
         env_lines.append(f"TRINITYCODE_VERBOSE={str(preset_config['verbose']).lower()}")
         env_lines.append(f"TRINITYCODE_REPORT_FORMAT={output_format}")
-
         # Write to .env file (通过 SecureFileOperations 安全写入，位于 config_dir)
         SecureFileOperations.safe_write(self.env_file, "\n".join(env_lines))
 
@@ -285,16 +305,38 @@ class ConfigWizard:
 
         return presets.get(use_case, presets["quick"])
 
-    def _show_next_steps(self) -> None:
-        """Show next steps to the user."""
+    def _show_next_steps(self, config: dict[str, Any] | None = None) -> None:
+        """Show next steps to the user——config 特定引导。"""
+        use_case = (config or {}).get("use_case", "")
+        output_format = (config or {}).get("output_format", "")
+
         print("\n" + "=" * 60)
         print("配置完成！")
         print("=" * 60)
         print("\n现在可以开始使用 TrinityCode 了：")
+
+        # config 特定引导
+        if use_case == "debug":
+            print("\n  调试模式：")
+            print("    python -m trinitycode generate <path> --preset debug")
+            print("  （详细日志 + 边界测试）")
+        elif use_case == "high-coverage":
+            print("\n  高覆盖模式：")
+            print("    python -m trinitycode generate <path> --preset high-coverage")
+            print("  （高覆盖率 + 变异测试）")
+
         print("\n  生成测试：")
         print("    python -m trinitycode generate src/trinitycode/domain/rules.py")
         print("\n  使用预设：")
         print("    python -m trinitycode generate src/trinitycode/domain/rules.py --preset quick")
+
+        if output_format == "html":
+            print("\n  查看 HTML 报告：")
+            print("    浏览器打开 test_report.html")
+        elif output_format == "markdown":
+            print("\n  查看 Markdown 报告：")
+            print("    cat test_report.md")
+
         print("\n  查看帮助：")
         print("    python -m trinitycode --help")
         print("\n  重新配置：")
@@ -302,7 +344,7 @@ class ConfigWizard:
         print("\n" + "=" * 60 + "\n")
 
     def load_config(self) -> dict[str, Any] | None:
-        """Load existing configuration.
+        """Load existing configuration——config.json + .env 预设字段合并。
 
         Returns:
             Configuration dictionary or None if not found
@@ -316,14 +358,45 @@ class ConfigWizard:
             if not isinstance(data, dict):
                 logger.warning(f"配置文件内容非 dict: {self.config_file}")
                 return None
+            # 合并 .env 预设字段（target_coverage 等——config.json 不存这些）
+            env = self._read_env_file()
+            if env:
+                _numeric = {"TRINITYCODE_TARGET_COVERAGE", "TRINITYCODE_MAX_TEST_CASES"}
+                _bool = {"TRINITYCODE_INCLUDE_BOUNDARY_TESTS", "TRINITYCODE_INCLUDE_PROPERTY_BASED",
+                         "TRINITYCODE_INCLUDE_MUTATION_TESTING", "TRINITYCODE_VALIDATE_TESTS",
+                         "TRINITYCODE_VERBOSE"}
+                for env_key in list(_numeric) + list(_bool):
+                    if env_key in env and env_key.replace("TRINITYCODE_", "").lower() not in data:
+                        raw = env[env_key]
+                        key = env_key.replace("TRINITYCODE_", "").lower()
+                        if env_key in _numeric:
+                            try:
+                                data[key] = float(raw) if "." in raw else int(raw)
+                            except ValueError:
+                                data[key] = raw
+                        else:
+                            data[key] = raw.lower() in ("true", "1", "yes", "on")
             return data
         except (OSError, json.JSONDecodeError) as e:
             logger.warning(f"无法加载配置文件 {self.config_file}: {e}")
             return None
 
-    def has_config(self) -> bool:
-        """Check if configuration exists.
+    def _read_env_file(self) -> dict[str, str]:
+        """读取 .env 文件——返回 KEY=VALUE 字典。"""
+        result = {}
+        try:
+            content = SecureFileOperations.safe_read(self.env_file)
+            for line in content.split("\n"):
+                line = line.strip()
+                if line.startswith("export "):
+                    line = line[len("export "):].strip()
+                if "=" in line and not line.startswith("#"):
+                    k, _, v = line.partition("=")
+                    result[k.strip()] = v.strip().strip('"').strip("'")
+        except (OSError, Exception):
+            pass
+        return result
 
-        只认 config.json（与 load_config 一致）——无关 .env 不误报。
-        """
-        return self.config_file.exists()
+    def has_config(self) -> bool:
+        """Check if valid configuration exists——只认有效 config.json（损坏 JSON 不误报）。"""
+        return self.load_config() is not None

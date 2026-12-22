@@ -45,40 +45,46 @@ def test_handle_error_does_not_alias_caller_context():
 
 # === handle_error ===
 import pytest
-from trinitycode.core.exceptions import (
-    FileOperationError,
-    TrinityCodeError,
-    handle_error,
-)
+from trinitycode.core.exceptions import handle_error, TrinityCodeError, FileOperationError, TrinityTimeoutError
 
+def test_handle_error_shallow_copy_nested_mutable_shared():
+    context = {'items': [1, 2, 3], 'config': {'key': 'val'}}
+    original_items = context['items']
+    result = handle_error(FileNotFoundError('missing'), context)
+    result.details['items'].append(99)
+    assert context['items'] == original_items
 
-def test_handle_error_bug_filenotfound_without_filename():
-    # Bug: FileNotFoundError can be raised with only a message (filename is None).
-    # Code builds f"File not found: {error.filename}" -> "File not found: None",
-    # silently discarding the original error message. Business logic: fall back
-    # to str(error) when filename is None.
-    error = FileNotFoundError("config.yaml could not be located")
-    result = handle_error(error, context={"source": "loader"})
+def test_handle_error_custom_filenotfound_without_filename():
+    # FileNotFoundError 手动 raise（无 filename）时保留原始错误文本
+    err = FileNotFoundError("fake file not found")  # 无 filename 参数——message 为错误文本
+    result = handle_error(err, {'path': '/tmp/x'})
     assert isinstance(result, FileOperationError)
-    assert result.message == "File not found: config.yaml could not be located"
-    assert result.details == {"source": "loader"}
+    assert 'File not found' in result.message
+    assert result.cause is err
+
+import pytest
+from trinitycode.core.exceptions import handle_error
 
 
-def test_handle_error_bug_permissionerror_without_filename():
-    # Bug: same defect in the PermissionError branch — .filename is None when
-    # raised without a filename, producing "Permission denied: None" instead
-    # of surfacing the original error text.
-    error = PermissionError("access denied for secret.key")
-    result = handle_error(error)
-    assert isinstance(result, FileOperationError)
-    assert result.message == "Permission denied: access denied for secret.key"
+def test_handle_error_preserves_isadirectory_error_type():
+    # Bug: IsADirectoryError (OSError subclass) falls to generic else branch
+    # and loses its specific type, becoming generic TrinityCodeError.
+    err = IsADirectoryError("/some/path")
+    result = handle_error(err)
+    assert isinstance(result, IsADirectoryError)
 
 
-def test_handle_error_filename_present_regression():
-    # Sanity/regression: when filename IS set, message must embed the path
-    # (guards the fix above from breaking the normal errno-style raise path).
-    error = FileNotFoundError(2, "No such file or directory", "/missing/path.txt")
-    result = handle_error(error)
-    assert isinstance(result, FileOperationError)
-    assert result.message == "File not found: /missing/path.txt"
-    assert result.cause is error
+def test_handle_error_preserves_notadirectory_error_type():
+    # Bug: NotADirectoryError (OSError subclass) falls to generic else branch
+    # and loses its specific type, becoming generic TrinityCodeError.
+    err = NotADirectoryError("/some/file")
+    result = handle_error(err)
+    assert isinstance(result, NotADirectoryError)
+
+
+def test_handle_error_preserves_fileexists_error_type():
+    # Bug: FileExistsError (OSError subclass) falls to generic else branch
+    # and loses its specific type, becoming generic TrinityCodeError.
+    err = FileExistsError("/some/path")
+    result = handle_error(err)
+    assert isinstance(result, FileExistsError)

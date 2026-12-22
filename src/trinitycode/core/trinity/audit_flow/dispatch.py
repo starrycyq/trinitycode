@@ -161,7 +161,7 @@ def _merge_reports(reports: list[TestReport], fallback: FileInfo) -> TestReport:
     if total_tested > 0:
         coverage = sum(r.coverage * r.functions_tested for r in reports) / total_tested
     else:
-        coverage = max((r.coverage for r in reports), default=0.0)
+        coverage = 0.0  # 无函数被测——覆盖率无意义（不拿小块高覆盖拉高整体）
     return TestReport(
         file=fallback.path,
         language=fallback.language,

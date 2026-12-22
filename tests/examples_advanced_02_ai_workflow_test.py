@@ -74,3 +74,6 @@ def test_main_analysis_result_always_printed(mock_cls):
     output = _run_main_with_capture(mock_cls)
 
     assert "分析结果" in output  # FAIL: analysis result silently skipped when falsy
+
+# === main ===
+

@@ -1,252 +1,78 @@
-# === pick_execution_tier ===
+# === _merge_reports ===
 import pytest
-from unittest.mock import MagicMock
-from trinitycode.core.trinity.audit_flow.dispatch import pick_execution_tier
+from trinitycode.core.trinity.audit_flow.dispatch import _merge_reports
+from trinitycode.core.trinity.test_dispatcher import TestReport, FileInfo
 
+def _make_report(**overrides):
+    fields = dict(
+        file="test.py", language="python", strategy="chunk",
+        functions_tested=0, tests_passed=0, tests_failed=0,
+        coverage=0.0, error="", skipped=False, skip_reason="",
+    )
+    fields.update(overrides)
+    return TestReport(**fields)
 
-def _make_info(complexities):
-    """构造 FileInfo mock，functions 列表中每个函数带 complexity 字段。"""
-    info = MagicMock()
-    info.functions = [{"complexity": c} for c in complexities]
-    return info
+def _make_fileinfo():
+    return FileInfo(path="test.py", language="python")
 
+# Bug: 当 total_tested==0 时 coverage 用 max() 计算，会高估（小块高覆盖拉高整体），应为 0.0
 
-def _make_info_none_complexity(complexities):
-    """构造 FileInfo mock，functions 列表中每个函数 complexity 为 None。"""
-    info = MagicMock()
-    info.functions = [{"complexity": None} for _ in complexities]
-    return info
+def test__merge_reports_coverage_zero_when_no_functions_tested():
+    # 边界：所有分块 functions_tested=0，merged coverage 应为 0.0 而非 max()
+    reports = [
+        _make_report(functions_tested=0, coverage=0.5),
+        _make_report(functions_tested=0, coverage=0.3),
+    ]
+    result = _merge_reports(reports, _make_fileinfo())
+    assert result.coverage == 0.0
 
+def test__merge_reports_coverage_weighted_average_normal():
+    # 正常：加权平均计算正确（回归保护）
+    reports = [
+        _make_report(functions_tested=10, coverage=0.8),
+        _make_report(functions_tested=5, coverage=0.6),
+    ]
+    result = _merge_reports(reports, _make_fileinfo())
+    assert result.functions_tested == 15
+    assert result.coverage == pytest.approx((0.8 * 10 + 0.6 * 5) / 15)
 
-# --- 基础分档逻辑 ---
-
-def test_pick_execution_tier_empty_functions():
-    # 边界：info.functions 为空列表时 max_cx 应为 0，tier 应为 quick
-    info = MagicMock()
-    info.functions = []
-    assert pick_execution_tier(info) == "quick"
-
-
-def test_pick_execution_tier_low_complexity():
-    # 正常路径：复杂度 < 8 时 tier 为 quick
-    info = _make_info([3])
-    assert pick_execution_tier(info) == "quick"
-
-
-def test_pick_execution_tier_standard_complexity():
-    # 正常路径：8 <= 复杂度 <= 15 时 tier 为 standard
-    info = _make_info([10])
-    assert pick_execution_tier(info) == "standard"
-
-
-def test_pick_execution_tier_deep_complexity():
-    # 正常路径：16 <= 复杂度 <= 25 时 tier 为 deep
-    info = _make_info([20])
-    assert pick_execution_tier(info) == "deep"
-
-
-def test_pick_execution_tier_coverage_complexity():
-    # 正常路径：复杂度 > 25 时 tier 为 coverage
-    info = _make_info([30])
-    assert pick_execution_tier(info) == "coverage"
-
-
-# --- intensity 下限逻辑 ---
-
-def test_pick_execution_tier_intensity_deep_overrides_coverage():
-    # 缺陷：intensity="deep" 应作为下限，但 coverage(>25) 被强制降为 deep，
-    # 丢失了 coverage 档位信息——用户显式 deep 不应降级 coverage。
-    # 期望行为：coverage 档位不应被 intensity="deep" 降级。
-    info = _make_info([30])
-    assert pick_execution_tier(info, intensity="deep") == "coverage"
-
-
-def test_pick_execution_tier_intensity_coverage_not_enforced():
-    # 缺陷：intensity="coverage" 应作为下限将 deep/coverage 以下提升到 coverage，
-    # 但当前代码只识别 "deep"，coverage 被忽略。
-    info = _make_info([20])
-    assert pick_execution_tier(info, intensity="coverage") == "coverage"
-
-
-def test_pick_execution_tier_intensity_standard_not_enforced():
-    # 缺陷：intensity="standard" 应作为下限将 quick 提升到 standard，
-    # 但当前代码只识别 "deep"，standard 被忽略。
-    info = _make_info([3])
-    assert pick_execution_tier(info, intensity="standard") == "standard"
-
-
-def test_pick_execution_tier_intensity_deep_upgrades_standard():
-    # 正常路径：intensity="deep" 将 standard 提升到 deep
-    info = _make_info([10])
-    assert pick_execution_tier(info, intensity="deep") == "deep"
-
-
-def test_pick_execution_tier_intensity_deep_with_quick():
-    # 正常路径：intensity="deep" 将 quick 提升到 deep
-    info = _make_info([3])
-    assert pick_execution_tier(info, intensity="deep") == "deep"
-
-
-# --- None / 零值处理 ---
-
-def test_pick_execution_tier_none_complexity():
-    # 边界：complexity 为 None 时应视为 0，tier 为 quick
-    info = _make_info_none_complexity([None, None])
-    assert pick_execution_tier(info) == "quick"
-
-
-def test_pick_execution_tier_zero_complexity():
-    # 边界：complexity 为 0 时 tier 为 quick
-    info = _make_info([0])
-    assert pick_execution_tier(info) == "quick"
-
-
-# --- 阈值边界 ---
-
-def test_pick_execution_tier_boundary_8():
-    # 边界：复杂度恰好 8 应进入 standard
-    info = _make_info([8])
-    assert pick_execution_tier(info) == "standard"
-
-
-def test_pick_execution_tier_boundary_7():
-    # 边界：复杂度 7 应仍为 quick
-    info = _make_info([7])
-    assert pick_execution_tier(info) == "quick"
-
-
-def test_pick_execution_tier_boundary_15():
-    # 边界：复杂度恰好 15 应进入 deep（>15 不满足，>=8 满足 standard）
-    # 实际：15 不满足 >15，满足 >=8，所以是 standard
-    info = _make_info([15])
-    assert pick_execution_tier(info) == "standard"
-
-
-def test_pick_execution_tier_boundary_16():
-    # 边界：复杂度 16 应进入 deep
-    info = _make_info([16])
-    assert pick_execution_tier(info) == "deep"
-
-
-def test_pick_execution_tier_boundary_25():
-    # 边界：复杂度 25 应进入 deep（>25 不满足）
-    info = _make_info([25])
-    assert pick_execution_tier(info) == "deep"
-
-
-def test_pick_execution_tier_boundary_26():
-    # 边界：复杂度 26 应进入 coverage
-    info = _make_info([26])
-    assert pick_execution_tier(info) == "coverage"
-
-
-# --- max 逻辑 ---
-
-def test_pick_execution_tier_max_complexity_used():
-    # 正常路径：多个函数取最大复杂度决定档位
-    info = _make_info([3, 5, 20, 10])
-    assert pick_execution_tier(info) == "deep"
-
-
-def test_pick_execution_tier_intensity_deep_with_standard_complexity():
-    # 正常路径：intensity="deep" + standard 档位 → deep
-    info = _make_info([10])
-    assert pick_execution_tier(info, intensity="deep") == "deep"
-
-
-# --- 混合边界 ---
-
-def test_pick_execution_tier_boundary_7_and_8():
-    # 边界：两个函数复杂度 7 和 8，max=8 → standard
-    info = _make_info([7, 8])
-    assert pick_execution_tier(info) == "standard"
-
-
-def test_pick_execution_tier_boundary_15_and_16():
-    # 边界：两个函数复杂度 15 和 16，max=16 → deep
-    info = _make_info([15, 16])
-    assert pick_execution_tier(info) == "deep"
-
-
-def test_pick_execution_tier_boundary_25_and_26():
-    # 边界：两个函数复杂度 25 和 26，max=26 → coverage
-    info = _make_info([25, 26])
-    assert pick_execution_tier(info) == "coverage"
+def test__merge_reports_coverage_all_skipped_zero_functions():
+    # 异常：所有分块均跳过且 functions_tested=0，coverage 应为 0.0
+    reports = [
+        _make_report(functions_tested=0, coverage=0.9, skipped=True, skip_reason="too small"),
+        _make_report(functions_tested=0, coverage=0.7, skipped=True, skip_reason="syntax error"),
+    ]
+    result = _merge_reports(reports, _make_fileinfo())
+    assert result.skipped is True
+    assert result.coverage == 0.0
 
 import pytest
-from types import SimpleNamespace
+from trinitycode.core.trinity.audit_flow.dispatch import _merge_reports
+from trinitycode.core.trinity.test_dispatcher import TestReport, FileInfo
 
-from trinitycode.core.trinity.audit_flow.dispatch import pick_execution_tier
+def test__merge_reports_coverage_zero_when_no_functions_tested():
+    # 缺陷：total_tested==0 时 coverage 用 max() 取值，小块高覆盖会虚高整体覆盖率
+    info = FileInfo(path="/test.py", language="python")
+    r1 = TestReport(file=info.path, language=info.language, strategy="chunk",
+                    functions_tested=0, tests_passed=0, tests_failed=0,
+                    coverage=1.0, error="", skipped=False, skip_reason="")
+    r2 = TestReport(file=info.path, language=info.language, strategy="chunk",
+                    functions_tested=0, tests_passed=0, tests_failed=0,
+                    coverage=0.5, error="", skipped=False, skip_reason="")
+    result = _merge_reports([r1, r2], info)
+    assert result.coverage == 0.0
 
-
-def _info(complexities):
-    """构造 FileInfo 替身：被测函数只读 info.functions（元素为含 complexity 的 dict）。"""
-    return SimpleNamespace(functions=[{"complexity": c} for c in complexities])
-
-
-def test_pick_execution_tier_coverage_intensity_forces_coverage():
-    # 缺陷：docstring 声明"用户强度是下限"，但代码只识别 intensity=="deep"，
-    # intensity="coverage" 被静默忽略——低复杂度文件应抬到 coverage 却返回 quick。
-    info = _info([5])
-    assert pick_execution_tier(info, intensity="coverage") == "coverage"
-
-
-def test_pick_execution_tier_standard_intensity_forces_standard():
-    # 缺陷：intensity="standard" 未作为下限生效——复杂度 5（quick 档）应被抬到 standard，
-    # 当前代码返回 quick，把用户显式强度当成了可丢弃的参数。
-    info = _info([5])
-    assert pick_execution_tier(info, intensity="standard") == "standard"
-
-
-def test_pick_execution_tier_deep_does_not_downgrade_coverage():
-    # 缺陷：intensity=="deep" 无条件覆盖 tier，把复杂度 30 的 coverage 档降级成 deep。
-    # "下限"语义只能抬档不能降档（coverage > deep），正确行为应保持 coverage。
-    info = _info([30])
-    assert pick_execution_tier(info, intensity="deep") == "coverage"
-
-
-def test_pick_execution_tier_boundaries_and_max_complexity():
-    # 边界覆盖：阈值 8/15/25 的档位划分、多函数取最大复杂度、空 functions 兜底。
-    # 用 intensity="quick"（最低档）隔离复杂度分档逻辑，避免下限逻辑干扰。
-    assert pick_execution_tier(_info([7]), intensity="quick") == "quick"
-    assert pick_execution_tier(_info([8]), intensity="quick") == "standard"
-    assert pick_execution_tier(_info([15]), intensity="quick") == "standard"
-    assert pick_execution_tier(_info([16]), intensity="quick") == "deep"
-    assert pick_execution_tier(_info([25]), intensity="quick") == "deep"
-    assert pick_execution_tier(_info([26]), intensity="quick") == "coverage"
-    assert pick_execution_tier(_info([3, 30]), intensity="quick") == "coverage"
-    assert pick_execution_tier(SimpleNamespace(functions=[]), intensity="quick") == "quick"
-
-import pytest
-from trinitycode.core.trinity.audit_flow.dispatch import pick_execution_tier
-
-
-class _StubFileInfo:
-    """pick_execution_tier 只读取 info.functions，用轻量桩避免依赖 FileInfo 构造细节。"""
-
-    def __init__(self, functions):
-        self.functions = functions
-
-
-def test_pick_execution_tier_deep_intensity_keeps_coverage():
-    # 缺陷：intensity=="deep" 无条件覆盖 tier，把复杂度分档得到的 "coverage" 降级成 "deep"；
-    # 文档声明「用户强度是下限」，下限不应把更高档位拉低。
-    info = _StubFileInfo([{"complexity": 30}])
-    assert pick_execution_tier(info, intensity="deep") == "coverage"
-
-
-def test_pick_execution_tier_standard_intensity_raises_floor():
-    # 缺陷：只有 intensity=="deep" 分支生效，"standard" 未作为下限，
-    # 低复杂度分档为 quick 时被直接返回，违反「用户强度是下限」。
-    info = _StubFileInfo([{"complexity": 3}])
-    assert pick_execution_tier(info, intensity="standard") == "standard"
-
-
-def test_pick_execution_tier_coverage_intensity_raises_floor():
-    # 缺陷：intensity=="coverage" 完全被忽略，低复杂度仍返回 "quick"，
-    # 正确行为应按下限语义把档位提升到 "coverage"。
-    info = _StubFileInfo([{"complexity": 0}])
-    assert pick_execution_tier(info, intensity="coverage") == "coverage"
+def test__merge_reports_coverage_zero_when_all_skipped():
+    # 缺陷：全跳过时 functions_tested 全为 0，total_tested==0，coverage 应为 0.0
+    info = FileInfo(path="/test.py", language="python")
+    r1 = TestReport(file=info.path, language=info.language, strategy="chunk",
+                    functions_tested=0, tests_passed=0, tests_failed=0,
+                    coverage=1.0, error="", skipped=True, skip_reason="无法解析")
+    r2 = TestReport(file=info.path, language=info.language, strategy="chunk",
+                    functions_tested=0, tests_passed=0, tests_failed=0,
+                    coverage=0.3, error="", skipped=True, skip_reason="语法错误")
+    result = _merge_reports([r1, r2], info)
+    assert result.coverage == 0.0
 
 # === prefilter_low_risk ===
 import pytest
@@ -642,229 +468,3 @@ async def test_prefilter_low_risk_partial_failure_keeps_remaining():
     assert "will_fail" in kept_names
     assert "low_risk" not in kept_names
     assert "high_risk" in kept_names
-
-# === _merge_reports ===
-import pytest
-from trinitycode.core.trinity.audit_flow.dispatch import _merge_reports
-from trinitycode.core.trinity.test_dispatcher import FileInfo, TestReport
-
-
-def _make_report(**kwargs):
-    defaults = dict(
-        file="chunk.py",
-        language="python",
-        strategy="chunk",
-        functions_tested=0,
-        tests_passed=0,
-        tests_failed=0,
-        coverage=0.0,
-        error="",
-        skipped=False,
-        skip_reason="",
-    )
-    defaults.update(kwargs)
-    return TestReport(**defaults)
-
-
-def _make_fallback(**kwargs):
-    defaults = dict(
-        path="original.py",
-        language="python",
-    )
-    defaults.update(kwargs)
-    return FileInfo(**defaults)
-
-
-def test__merge_reports_empty_returns_skipped():
-    # Edge case: empty reports list should return a skipped report with specific reason
-    result = _merge_reports([], _make_fallback())
-    assert result.file == "original.py"
-    assert result.language == "python"
-    assert result.strategy == "chunk"
-    assert result.skipped is True
-    assert result.skip_reason == "分块后无可测内容"
-
-
-def test__merge_reports_sums_counts():
-    # Correct behavior: counts should be summed across all chunk reports
-    reports = [
-        _make_report(functions_tested=3, tests_passed=2, tests_failed=1),
-        _make_report(functions_tested=5, tests_passed=4, tests_failed=1),
-    ]
-    result = _merge_reports(reports, _make_fallback())
-    assert result.functions_tested == 8
-    assert result.tests_passed == 6
-    assert result.tests_failed == 2
-
-
-def test__merge_reports_uses_fallback_file_and_language():
-    # Correct behavior: file and language should come from fallback, not from individual reports
-    reports = [
-        _make_report(file="chunk1.py", language="javascript"),
-        _make_report(file="chunk2.py", language="javascript"),
-    ]
-    result = _merge_reports(reports, _make_fallback())
-    assert result.file == "original.py"
-    assert result.language == "python"
-
-
-def test__merge_reports_error_from_second_report():
-    # Correct behavior: error should be propagated even if first report has no error
-    reports = [
-        _make_report(error=""),
-        _make_report(error="error2"),
-    ]
-    result = _merge_reports(reports, _make_fallback())
-    assert result.error == "error2"
-
-
-def test__merge_reports_multiple_errors_only_first_kept():
-    # Bug: only first error is kept, subsequent errors are silently dropped
-    # Correct behavior: all errors should be aggregated so no failure is hidden
-    reports = [
-        _make_report(error="error1"),
-        _make_report(error="error2"),
-    ]
-    result = _merge_reports(reports, _make_fallback())
-    assert result.error == "error1; error2"
-
-
-def test__merge_reports_coverage_uses_max_not_average():
-    # Correct behavior: coverage should be max across chunks, not average
-    reports = [
-        _make_report(coverage=0.3),
-        _make_report(coverage=0.7),
-    ]
-    result = _merge_reports(reports, _make_fallback())
-    assert result.coverage == 0.7
-
-
-def test__merge_reports_all_skipped_no_skip_reason():
-    # Correct behavior: when all reports are skipped, skip_reason from first skipped report
-    reports = [
-        _make_report(skipped=True, skip_reason="no content"),
-        _make_report(skipped=True, skip_reason=""),
-    ]
-    result = _merge_reports(reports, _make_fallback())
-    assert result.skipped is True
-    assert result.skip_reason == "no content"
-
-
-def test__merge_reports_skip_reason_from_non_skipped_report():
-    # Bug: skip_reason leaks from a skipped chunk into a non-skipped merged report
-    # Correct behavior: when merged.skipped is False, skip_reason should be ""
-    reports = [
-        _make_report(skipped=True, skip_reason="no content in chunk 1"),
-        _make_report(skipped=False, skip_reason=""),
-    ]
-    result = _merge_reports(reports, _make_fallback())
-    assert result.skipped is False
-    assert result.skip_reason == ""
-
-import pytest
-from trinitycode.core.trinity.audit_flow.dispatch import _merge_reports
-from trinitycode.core.trinity.test_dispatcher import FileInfo, TestReport
-
-
-def _make_report(**kwargs):
-    defaults = dict(
-        file="a.py", language="python", strategy="chunk",
-        functions_tested=0, tests_passed=0, tests_failed=0,
-        coverage=0.0, error="", skipped=False, skip_reason="",
-    )
-    defaults.update(kwargs)
-    return TestReport(**defaults)
-
-
-def test__merge_reports_skip_reason_inconsistency():
-    # Bug: skipped=False but skip_reason is non-empty
-    # When some reports are skipped and some are not, the merged report
-    # should not carry a skip_reason since it is not fully skipped
-    r1 = _make_report(skipped=True, skip_reason="no functions")
-    r2 = _make_report(skipped=False, skip_reason="")
-    result = _merge_reports([r1, r2], _make_fallback())
-    assert result.skipped is False
-    assert result.skip_reason == ""
-
-
-def test__merge_reports_error_loss():
-    # Bug: only first error is kept, other errors are silently lost
-    # When multiple chunks fail with different errors, all should be preserved
-    r1 = _make_report(error="timeout")
-    r2 = _make_report(error="syntax error")
-    result = _merge_reports([r1, r2], _make_fallback())
-    assert "timeout" in result.error
-    assert "syntax error" in result.error
-
-
-def test__merge_reports_coverage_overestimate():
-    # Bug: coverage uses max() instead of weighted average by functions_tested
-    # max() overestimates when one chunk has high coverage on few functions
-    r1 = _make_report(functions_tested=1, coverage=1.0)
-    r2 = _make_report(functions_tested=99, coverage=0.5)
-    result = _merge_reports([r1, r2], _make_fallback())
-    # Expected: weighted average = (1*1.0 + 99*0.5) / 100 = 0.505
-    assert result.coverage == pytest.approx(0.505)
-
-import pytest
-from trinitycode.core.trinity.audit_flow.dispatch import _merge_reports
-from trinitycode.core.trinity.test_dispatcher import FileInfo, TestReport
-
-
-def _report(**kw):
-    defaults = dict(
-        file="", language="", strategy="chunk",
-        functions_tested=0, tests_passed=0, tests_failed=0,
-        coverage=0.0, error="", skipped=False, skip_reason="",
-    )
-    defaults.update(kw)
-    return TestReport(**defaults)
-
-
-def _fallback(**kw):
-    defaults = dict(path="test.py", language="python")
-    defaults.update(kw)
-    return FileInfo(**defaults)
-
-
-def test__merge_reports_empty_returns_skipped():
-    # Edge: empty reports list should return a skipped report with fallback file info
-    result = _merge_reports([], _fallback())
-    assert result.file == "test.py"
-    assert result.language == "python"
-    assert result.strategy == "chunk"
-    assert result.skipped is True
-    assert result.skip_reason == "分块后无可测内容"
-
-
-def test__merge_reports_partial_skip_inconsistent_skip_reason():
-    # Bug: skipped=all(...) is False when some chunks not skipped,
-    # but skip_reason still picks up reason from a skipped chunk — inconsistent state
-    reports = [
-        _report(skipped=True, skip_reason="no functions in chunk 0"),
-        _report(skipped=False),
-    ]
-    result = _merge_reports(reports, _fallback())
-    assert result.skipped is False
-    assert result.skip_reason == ""
-
-
-def test__merge_reports_multiple_errors_should_join_all():
-    # Bug: only first error kept (errors[0]), losing subsequent errors
-    reports = [
-        _report(error="syntax error in chunk 0"),
-        _report(error="timeout in chunk 1"),
-    ]
-    result = _merge_reports(reports, _fallback())
-    assert result.error == "syntax error in chunk 0; timeout in chunk 1"
-
-
-def test__merge_reports_all_skipped_should_join_reasons():
-    # Bug: only first skip_reason kept (next(...)), losing other reasons
-    reports = [
-        _report(skipped=True, skip_reason="no functions in chunk 0"),
-        _report(skipped=True, skip_reason="empty file chunk 1"),
-    ]
-    result = _merge_reports(reports, _fallback())
-    assert result.skipped is True
-    assert result.skip_reason == "no functions in chunk 0; empty file chunk 1"

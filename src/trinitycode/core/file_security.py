@@ -386,6 +386,8 @@ class SecureFileOperations:
             base_obj = Path(base_dir).resolve() if base_dir else None
             entries: list[Path] = []
             for entry in validated_path.iterdir():
+                if not entry.is_file():
+                    continue  # 只返回文件——目录不算"文件路径"
                 try:
                     resolved = entry.resolve()
                 except OSError:
