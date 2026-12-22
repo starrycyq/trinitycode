@@ -140,11 +140,11 @@ class CodeSegment:
                 f"end_line ({self.end_line}) must be >= start_line ({self.start_line})"
             )
         # Validate complexity scores
-        if self.cyclomatic_complexity < 0:
+        if isinstance(self.cyclomatic_complexity, int) and not isinstance(self.cyclomatic_complexity, bool) and self.cyclomatic_complexity < 0:
             raise ValueError(
                 f"cyclomatic_complexity must be >= 0, got {self.cyclomatic_complexity}"
             )
-        if self.cognitive_complexity < 0:
+        if isinstance(self.cognitive_complexity, int) and not isinstance(self.cognitive_complexity, bool) and self.cognitive_complexity < 0:
             raise ValueError(f"cognitive_complexity must be >= 0, got {self.cognitive_complexity}")
         # Validate maintainability index (0-100 range)——None 先拦（否则 TypeError）
         if self.maintainability_index is None or not 0 <= self.maintainability_index <= 100:

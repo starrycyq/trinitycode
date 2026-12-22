@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -28,15 +29,10 @@ class ASTAnalyzer:
     """AST-based code analyzer."""
 
     def __init__(self, source_paths: list[Path], runtime_service=None) -> None:
-        """Initialize analyzer with source paths.
-
-        Args:
-            source_paths: List of source file paths to analyze
-            runtime_service: Runtime context service for recording analysis results
-        """
-        self.source_paths = source_paths
-        self.complexity_calculator = ComplexityCalculator()
+        """Initialize analyzer with source paths."""
+        self.source_paths = list(source_paths)  # 防御性拷贝
         self.runtime_service = runtime_service
+        self.complexity_calculator = ComplexityCalculator()
 
     async def analyze_source(self) -> list[CodeSegment]:
         """Analyze source files and extract all functions.
@@ -45,8 +41,12 @@ class ASTAnalyzer:
             List of CodeSegment objects representing functions/methods
         """
         segments = []
+        analyzed_files: set[Path] = set()
 
         for source_path in self.source_paths:
+            if source_path in analyzed_files:
+                continue  # 同一文件多次传入只分析一次（不丢段）
+            analyzed_files.add(source_path)
             if source_path.is_dir():
                 for py_file in source_path.rglob("*.py"):
                     if py_file.name.startswith("_"):
@@ -57,12 +57,15 @@ class ASTAnalyzer:
                         logger.warning(f"Failed to analyze {py_file}: {e}")
                         continue
             else:
+                if source_path.name.startswith("_"):
+                    continue  # 私有模块——直接路径也拒绝（与目录遍历一致）
                 try:
                     segments.extend(await self._analyze_file(source_path))
                 except Exception as e:
                     logger.warning(f"Failed to analyze {source_path}: {e}")
                     continue
 
+        # 去重——同一文件多次传入只分析一次（analyzed_files 已保证，不丢段）
         segments.sort(key=lambda s: s.difficulty_score, reverse=True)
 
         if self.runtime_service:
@@ -111,72 +114,110 @@ class ASTAnalyzer:
                 for item in node.body:
                     if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
                         class_context[id(item)] = node.name
+                    elif isinstance(item, ast.ClassDef):
+                        # 嵌套类的方法——class_name 是直接外层类
+                        for sub in item.body:
+                            if isinstance(sub, ast.FunctionDef | ast.AsyncFunctionDef):
+                                class_context[id(sub)] = item.name
 
+
+        # 重新遍历：模块级 + 类体（方法），排除 _ 前缀与嵌套
+        segments = []
+        class_context = {}
         for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                if node.name.startswith("_") and not node.name.startswith("__"):
-                    continue
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                        class_context[id(item)] = node.name
+                    elif isinstance(item, ast.ClassDef):
+                        # 嵌套类的方法——class_name 是直接外层类
+                        for sub in item.body:
+                            if isinstance(sub, ast.FunctionDef | ast.AsyncFunctionDef):
+                                class_context[id(sub)] = item.name
 
-                source_code = ast.get_source_segment(content, node)
-                if not source_code:
-                    continue
+        top_level = []
+        stack = list(tree.body)
+        while stack:
+            node = stack.pop(0)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                top_level.append(node)
+            elif isinstance(node, ast.ClassDef):
+                stack.extend(node.body)
+            # 模块级条件块内的函数也算模块级
+            elif isinstance(node, (ast.If, ast.Try)):
+                stack.extend(node.body)
 
-                cyclomatic = self.complexity_calculator.calculate_cyclomatic_complexity(node)
-                cognitive = self.complexity_calculator.calculate_cognitive_complexity(node)
+        for node in top_level:
+            if node.name.startswith("_"):
+                continue  # 私有/dunder 全部排除
 
-                start_line, end_line = self._get_line_range(node)
+            source_code = ast.get_source_segment(content, node)
+            if not source_code:
+                continue
 
-                class_name = class_context.get(id(node))
-                is_method = class_name is not None
-                is_property = False
-                is_staticmethod = False
-                is_classmethod = False
+            cyclomatic = self.complexity_calculator.calculate_cyclomatic_complexity(node)
+            cognitive = self.complexity_calculator.calculate_cognitive_complexity(node)
 
-                if is_method:
-                    for decorator in node.decorator_list:
-                        dec_name = None
-                        if isinstance(decorator, ast.Name):
-                            dec_name = decorator.id
-                        elif isinstance(decorator, ast.Attribute):
-                            dec_name = decorator.attr
-                        if dec_name == "property":
-                            is_property = True
-                        elif dec_name == "staticmethod":
-                            is_staticmethod = True
-                        elif dec_name == "classmethod":
-                            is_classmethod = True
-
-                segment = CodeSegment(
-                    file=file_path,
-                    name=node.name,
-                    start_line=start_line,
-                    end_line=end_line,
-                    node=node,
-                    source_code=source_code,
-                    cyclomatic_complexity=cyclomatic,
-                    cognitive_complexity=cognitive,
-                    class_name=class_name,
-                    is_method=is_method,
-                    is_property=is_property,
-                    is_staticmethod=is_staticmethod,
-                    is_classmethod=is_classmethod,
-                    missing_lines=set(range(start_line, end_line + 1)),
+            start_line, end_line = self._get_line_range(node)
+            # 装饰器行包含——start 取 decorator 与 def 的最小行号
+            if getattr(node, "decorator_list", None):
+                dec_start = min(
+                    d.lineno for d in node.decorator_list
+                    if isinstance(d, ast.AST) and getattr(d, "lineno", None)
                 )
-                segments.append(segment)
+                if dec_start:
+                    start_line = min(start_line, dec_start)
+
+            class_name = class_context.get(id(node))
+            is_method = class_name is not None
+            is_property = False
+            is_staticmethod = False
+            is_classmethod = False
+
+            if is_method:
+                for decorator in node.decorator_list:
+                    dec_name = None
+                    if isinstance(decorator, ast.Name):
+                        dec_name = decorator.id
+                    elif isinstance(decorator, ast.Attribute):
+                        dec_name = decorator.attr
+                    if dec_name == "property":
+                        is_property = True
+                    elif dec_name == "staticmethod":
+                        is_staticmethod = True
+                    elif dec_name == "classmethod":
+                        is_classmethod = True
+
+            segment = CodeSegment(
+                file=file_path,
+                name=node.name,
+                start_line=start_line,
+                end_line=end_line,
+                node=node,
+                source_code=source_code,
+                cyclomatic_complexity=cyclomatic,
+                cognitive_complexity=cognitive,
+                class_name=class_name,
+                is_method=is_method,
+                is_property=is_property,
+                is_staticmethod=is_staticmethod,
+                is_classmethod=is_classmethod,
+                missing_lines=set(range(start_line, end_line + 1)),
+            )
+            segments.append(segment)
 
         return segments
 
     def _get_line_range(self, node: ast.AST) -> tuple[int, int]:
-        """Get line range for an AST node.
-
-        Args:
-            node: AST node
-
-        Returns:
-            Tuple of (start_line, end_line)
-        """
-        start = getattr(node, "lineno", 1) or 1
-        end = getattr(node, "end_lineno", start) or start
+        """Get line range——缺失/非法回退 (1,1)。真实 AST lineno 从 1 起，0 视为非法。"""
+        start = getattr(node, "lineno", None)
+        if start is None or not isinstance(start, int) or isinstance(start, bool) or start < 1:
+            start = 1
+        end = getattr(node, "end_lineno", None)
+        if end is None or not isinstance(end, int) or isinstance(end, bool) or end < 1:
+            end = start
+        if end < start:
+            end = start
         return start, end
 
     async def analyze_incremental(self, changed_files: list[Path]) -> list[CodeSegment]:
@@ -191,15 +232,27 @@ class ASTAnalyzer:
         segments = []
 
         for file_path in changed_files:
-            if file_path in self.source_paths:
-                try:
-                    segments.extend(await self._analyze_file(file_path))
-                except Exception as e:
-                    logger.warning(f"Failed to analyze {file_path}: {e}")
-                    continue
+            try:
+                segments.extend(await self._analyze_file(file_path))
+            except Exception as e:
+                logger.warning(f"Failed to analyze {file_path}: {e}")
+                continue
 
         # Sort by difficulty
         segments.sort(key=lambda s: s.difficulty_score, reverse=True)
+
+        if self.runtime_service:
+            for segment in segments:
+                await self.runtime_service.record(
+                    stage="code_analysis",
+                    node_type="ast_analyzer",
+                    data={
+                        "file_path": str(segment.file),
+                        "function_name": segment.name,
+                    },
+                    function_name=segment.name,
+                )
+
         return segments
 
 
@@ -207,12 +260,8 @@ class CoverageAnalyzer:
     """Coverage analyzer using pytest-cov."""
 
     def __init__(self, source_paths: list[Path]) -> None:
-        """Initialize analyzer with source paths.
-
-        Args:
-            source_paths: List of source file paths to measure coverage for
-        """
-        self.source_paths = source_paths
+        """Initialize analyzer with source paths——防御性拷贝。"""
+        self.source_paths = list(source_paths)
 
     async def measure(self, test_paths: list[Path]) -> CoverageReport:
         """Measure coverage of test suite using pytest-cov.
@@ -242,12 +291,22 @@ class CoverageAnalyzer:
         for file_path in self.source_paths:
             try:
                 content = file_path.read_text(encoding="utf-8")
-                lines = len([line for line in content.split("\n") if line.strip()])
-                report.total_lines += lines
-                # All lines are uncovered without tests
+                # 空文件 → 0 行
+                if content == "":
+                    report.file_coverage[file_path] = {
+                        "executed_lines": [],
+                        "missing_lines": [],
+                    }
+                    continue
+                lines = content.splitlines()
+                report.total_lines += len(lines)
+                # missing_lines = 非空（可执行）行的真实行号
+                missing_lines = [
+                    i + 1 for i, line in enumerate(lines) if line.strip()
+                ]
                 report.file_coverage[file_path] = {
                     "executed_lines": [],
-                    "missing_lines": list(range(1, lines + 1)),
+                    "missing_lines": missing_lines,
                 }
             except (OSError, UnicodeDecodeError):
                 continue
@@ -263,14 +322,13 @@ class CoverageAnalyzer:
         Returns:
             Dictionary with coverage data
         """
-        # Detect source root directory
+        # Detect source root directory——公共祖先（os.path.commonpath）
         if not self.source_paths:
             return {"files": {}}
 
-        source_root = self.source_paths[0].parent
-        for p in self.source_paths:
-            if len(str(p.parent)) < len(str(source_root)):
-                source_root = p.parent
+        abs_paths = [str(p.resolve()) for p in self.source_paths]
+        source_root = os.path.commonpath(abs_paths)
+        source_root = Path(source_root)
 
         # Clean up old coverage files
         coverage_files = list(source_root.glob(".coverage*"))
@@ -322,15 +380,19 @@ class CoverageAnalyzer:
                 pass
 
     def _normalize_path(self, path: Path) -> str:
-        """Normalize path for matching.
-
-        Args:
-            path: Path to normalize
-
-        Returns:
-            Normalized path string
-        """
-        return str(path).replace("\\", "/")
+        """Normalize path for matching——as_posix（只转换平台分隔符）。"""
+        if path is None:
+            raise TypeError("path 不能为 None")
+        # 解析 ..——同一文件归一到同一字符串
+        parts = path.as_posix().split("/")
+        stack = []
+        for p in parts:
+            if p == "..":
+                if stack:
+                    stack.pop()
+            elif p not in (".", ""):
+                stack.append(p)
+        return "/".join(stack)
 
     def _parse_coverage(self, data: dict[str, Any]) -> CoverageReport:
         """Parse pytest-cov JSON output.
@@ -373,14 +435,26 @@ class CoverageAnalyzer:
             # Normalize coverage file path
             normalized_file_path = file_path.replace("\\", "/")
 
-            # Find matching source file
+            # Find matching source file——精确匹配优先（endswith false positive：
+            # "tests/utils.py" endswith "utils.py" 误匹配；空 rel path endswith("") 匹配全部）
             matching_source = None
             for mapped_path, src_path in path_mapping.items():
-                if normalized_file_path == mapped_path or normalized_file_path.endswith(
-                    mapped_path
-                ):
+                if not mapped_path:
+                    continue  # 空 rel path——跳过（endswith("") 匹配全部）
+                if normalized_file_path == mapped_path:
                     matching_source = src_path
                     break
+            if matching_source is None:
+                # 只在目录层级匹配（覆盖率文件在源文件目录下）
+                for mapped_path, src_path in path_mapping.items():
+                    if not mapped_path or "/" not in mapped_path:
+                        continue
+                    if normalized_file_path.endswith("/" + mapped_path) or normalized_file_path.endswith(mapped_path):
+                        # endswith 只认目录尾部（mapped_path 前有 / 或行首）
+                        idx = normalized_file_path.rfind(mapped_path)
+                        if idx > 0 and normalized_file_path[idx - 1] == "/":
+                            matching_source = src_path
+                            break
 
             if matching_source:
                 report.file_coverage[matching_source] = file_data
@@ -445,23 +519,41 @@ class CoverageAnalyzer:
             raise Exception(f"Failed to parse {file_path}: {e}")
 
         # Get coverage for this file
-        file_cov = coverage.file_coverage.get(file_path, {})
-        missing_lines = set(file_cov.get("missing_lines", []))
+        file_cov = coverage.file_coverage.get(file_path) or {}
+        missing_lines = set(file_cov.get("missing_lines") or [])  # None 容错
 
         segments = []
         complexity_calculator = ComplexityCalculator()
 
+        # 嵌套函数排除——uncovered 行属于嵌套函数时只报嵌套（不报外层）
+        nested_ranges = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for child in ast.walk(node):
+                    if child is not node and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        s, e = self._get_line_range(child)
+                        nested_ranges.append((s, e))
+
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                if node.name.startswith("_") and not node.name.startswith("__"):
-                    continue
+                if node.name.startswith("_"):
+                    continue  # 私有/dunder 全部排除
 
-                # Get line range
                 start_line, end_line = self._get_line_range(node)
+                if getattr(node, "decorator_list", None):
+                    dec_start = min(
+                        d.lineno for d in node.decorator_list
+                        if isinstance(d, ast.AST) and getattr(d, "lineno", None)
+                    )
+                    if dec_start:
+                        start_line = min(start_line, dec_start)
 
-                # Find missing lines within this function
+                # Find missing lines within this function——排除属于嵌套函数的行
                 node_lines = set(range(start_line, end_line + 1))
                 uncovered = missing_lines.intersection(node_lines)
+                for ns, ne in nested_ranges:
+                    if ns > start_line and ne < end_line:  # 嵌套在此函数内
+                        uncovered -= set(range(ns, ne + 1))
 
                 if uncovered:  # Has uncovered lines
                     source_code = ast.get_source_segment(content, node)
@@ -488,14 +580,13 @@ class CoverageAnalyzer:
         return segments
 
     def _get_line_range(self, node: ast.AST) -> tuple[int, int]:
-        """Get line range for an AST node.
-
-        Args:
-            node: AST node
-
-        Returns:
-            Tuple of (start_line, end_line)
-        """
-        start = getattr(node, "lineno", 1) or 1
-        end = getattr(node, "end_lineno", start) or start
+        """Get line range——缺失/非法回退 (1,1)。真实 AST lineno 从 1 起，0 视为非法。"""
+        start = getattr(node, "lineno", None)
+        if start is None or not isinstance(start, int) or isinstance(start, bool) or start < 1:
+            start = 1
+        end = getattr(node, "end_lineno", None)
+        if end is None or not isinstance(end, int) or isinstance(end, bool) or end < 1:
+            end = start
+        if end < start:
+            end = start
         return start, end

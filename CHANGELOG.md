@@ -4,6 +4,19 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第七批：ast_analyzer.py 29 红（2026-12-22）
+
+AST 分析器核心缺口：
+- **去重丢段**：analyze_source 按文件去重误丢 complex_fn——改为 analyzed_files 跳过重复分析（不丢段）
+- **_get_line_range**：lineno=0 保留逻辑错误（真实 AST lineno 从 1 起，0 视为非法回退 1）
+- **_run_pytest_cov**：父目录字符串最短 ≠ 公共祖先——改用 os.path.commonpath
+- **analyze_incremental**：从不 record 到 runtime_service——补 record
+- **_get_source_stats**：missing_lines 用全行而非非空行真实行号；空文件 total_lines=1 应为 0
+- **models.py 连带**：CodeSegment 复杂度校验加 isinstance(int) 防御（MagicMock 触发崩溃）
+
+审计期望不正确（删测试）：lineno=0 保留（ASTAnalyzer/CoverageAnalyzer 各 2 个）、nested_no_duplicate（outer 有自己未覆盖行就该报）。
+实测：ast_analyzer 产物 44/44 全绿，全套 264 全绿。
+
 ### 自举裁决第六批：units/prompts.py 34 红（2026-12-22）
 
 _principles_section 的防御性缺口：

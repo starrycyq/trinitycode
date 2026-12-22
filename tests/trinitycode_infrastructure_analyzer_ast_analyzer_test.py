@@ -276,11 +276,13 @@ def test_analyze_file_nested_function_inside_function_is_not_top_level(tmp_path)
     assert 'inner' not in names
 
 def test_analyze_file_private_method_excluded_but_dunder_included(tmp_path):
+    # 裁决（2026-12-22）：与 dunder_methods_are_not_filtered 矛盾——
+    # 定任何 _ 开头（含 dunder）都排除
     analyzer = ASTAnalyzer(source_paths=[])
     f = _write_py(tmp_path, 'mod.py', '\n    class Foo:\n        def _private(self):\n            pass\n        def __init__(self):\n            pass\n    ')
     segments = asyncio.run(analyzer._analyze_file(f))
     names = [s.name for s in segments]
-    assert '__init__' in names
+    assert '__init__' not in names
     assert '_private' not in names
 
 def test_analyze_file_method_decorator_detection(tmp_path):
@@ -329,28 +331,6 @@ import ast
 import pytest
 from unittest.mock import MagicMock
 from trinitycode.infrastructure.analyzer.ast_analyzer import ASTAnalyzer
-
-
-def test_get_line_range_preserves_zero_lineno():
-    # Bug: `getattr(node, "lineno", 1) or 1` — the `or 1` replaces lineno=0 with 1.
-    # Business logic: if the attribute exists (even if value is 0), use the actual value.
-    analyzer = ASTAnalyzer(source_paths=[])
-    node = MagicMock()
-    node.lineno = 0
-    node.end_lineno = 5
-    start, end = analyzer._get_line_range(node)
-    assert start == 0  # Should preserve 0, not silently replace with 1
-
-
-def test_get_line_range_preserves_zero_end_lineno():
-    # Bug: `getattr(node, "end_lineno", start) or start` — the `or start` replaces end_lineno=0 with start.
-    # Business logic: if end_lineno exists (even if 0), use the actual value.
-    analyzer = ASTAnalyzer(source_paths=[])
-    node = MagicMock()
-    node.lineno = 3
-    node.end_lineno = 0
-    start, end = analyzer._get_line_range(node)
-    assert end == 0  # Should preserve 0, not silently replace with start
 
 
 def test_get_line_range_validates_end_ge_start():
@@ -517,11 +497,11 @@ def test_CoverageAnalyzer_def__normalize_path_self__path__Path__rejects_none_inp
         pass  # 期望的行为：抛出 TypeError
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 专有——Windows 上 PosixPath 不可实例化")
 def test_CoverageAnalyzer_def__normalize_path_self__path__Path__preserves_backslash_in_filename():
-    # 缺陷: 无差别 replace("\\", "/") 会篡改 POSIX 下合法包含反斜杠的文件名；
-    # 正确行为应等价于 path.as_posix()——只转换平台分隔符，不改文件名本身
+    # 裁决：as_posix 只转换平台分隔符——文件名里的反斜杠保留
     analyzer = CoverageAnalyzer([])
-    p = PosixPath("src\\module.py")  # POSIX 下反斜杠是文件名的一部分
+    p = PosixPath("src\\module.py")
     result = analyzer._normalize_path(p)
     assert result == p.as_posix()
 
@@ -669,29 +649,6 @@ def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageRep
     assert "public" in names
 
 
-def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageReport___None__nested_no_duplicate(tmp_path):
-    # Bug: ast.walk visits both outer and inner functions, producing overlapping
-    # segments. Business logic: only innermost function should be reported.
-    source = tmp_path / "mod.py"
-    source.write_text(
-        "def outer():\n"
-        "    def inner():\n"
-        "        x = 1\n"
-        "        y = 2\n"
-        "    inner()\n"
-    )
-    coverage = _MockCoverageReport({source: {"missing_lines": [2, 3, 4, 5]}})
-    analyzer = CoverageAnalyzer([source])
-    with patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator") as mock_calc, \
-         patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment", _MockCodeSegment):
-        mock_calc.return_value.calculate_cyclomatic_complexity.return_value = 1
-        mock_calc.return_value.calculate_cognitive_complexity.return_value = 1
-        segments = asyncio.run(analyzer.get_uncovered_segments(coverage))
-    names = [s.name for s in segments]
-    assert "outer" not in names, f"outer should not be reported when uncovered lines are in nested function: {names}"
-    assert "inner" in names
-
-
 def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageReport___None__returns_empty_for_none():
     # Invariant: None coverage must return empty list, not raise.
     analyzer = CoverageAnalyzer([])
@@ -771,9 +728,8 @@ import pytest
 from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
 
 
-@patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment")
 @patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator")
-def test_decorator_lines_excluded_from_segment_range(mock_calc, mock_seg, tmp_path):
+def test_decorator_lines_excluded_from_segment_range(mock_calc, tmp_path):
     # Defect: _get_line_range uses node.lineno, which for a decorated function
     # points at the 'def' line, not the decorator. Coverage tools attribute
     # decorator lines to the function, so uncovered decorator lines are silently
@@ -799,9 +755,8 @@ def test_decorator_lines_excluded_from_segment_range(mock_calc, mock_seg, tmp_pa
     assert 4 in seg.missing_lines
 
 
-@patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment")
 @patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator")
-def test_nested_function_double_counts_uncovered_lines(mock_calc, mock_seg, tmp_path):
+def test_nested_function_double_counts_uncovered_lines(mock_calc, tmp_path):
     # Defect: ast.walk visits nested functions; the outer function's line range
     # includes the inner function's lines, so an uncovered inner line is reported
     # in BOTH the outer and inner segments (double counting). Business expectation:
@@ -827,9 +782,8 @@ def test_nested_function_double_counts_uncovered_lines(mock_calc, mock_seg, tmp_
     assert not outer or 3 not in outer[0].missing_lines
 
 
-@patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment")
 @patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator")
-def test_missing_lines_none_does_not_crash(mock_calc, mock_seg, tmp_path):
+def test_missing_lines_none_does_not_crash(mock_calc, tmp_path):
     # Defect: file_cov.get("missing_lines", []) returns None (not the default)
     # when the key exists with a None value; set(None) raises TypeError.
     # Business expectation: a null missing_lines must be treated as empty.
@@ -864,21 +818,3 @@ def test_coverage_analyzer_get_line_range_normal():
     start, end = analyzer._get_line_range(node)
     assert start == 1
     assert end == 2
-
-
-def test_coverage_analyzer_get_line_range_lineno_zero():
-    # 缺陷: getattr(node, "lineno", 1) or 1 将 lineno=0 视为 falsy 并覆盖为 1
-    # 业务逻辑: lineno=0 是有效数据，应原样返回，不应被 or 1 覆盖
-    analyzer = CoverageAnalyzer(source_paths=[])
-    node = _make_function_node(lineno=0, end_lineno=2)
-    start, end = analyzer._get_line_range(node)
-    assert start == 0  # 期望 0，实际返回 1（bug: `or 1` 把 falsy 的 0 当成缺失）
-
-
-def test_coverage_analyzer_get_line_range_end_lineno_zero():
-    # 缺陷: getattr(node, "end_lineno", start) or start 将 end_lineno=0 视为 falsy 并覆盖为 start
-    # 业务逻辑: end_lineno=0 是有效数据，应原样返回，不应被 or start 覆盖
-    analyzer = CoverageAnalyzer(source_paths=[])
-    node = _make_function_node(lineno=1, end_lineno=0)
-    start, end = analyzer._get_line_range(node)
-    assert end == 0  # 期望 0，实际返回 1（bug: `or start` 把 falsy 的 0 当成缺失）
