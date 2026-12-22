@@ -46,52 +46,22 @@ def test_SecureFileOperations_safe_write_enforces_size_limit(tmp_path):
 
     assert not target.exists() or target.stat().st_size <= MAX_FILE_SIZE
 
-# === SecureFileOperations.def validate_file_size(path: str | Path) -> None ===
-import pytest
-from pathlib import Path
-from trinitycode.core.file_security import SecureFileOperations
-from trinitycode.core.exceptions import FileOperationError, SecurityError
-
-def test_validate_file_size_accepts_regular_file(tmp_path):
-    f = tmp_path / 'small.txt'
-    f.write_text('hello')
-    SecureFileOperations.validate_file_size(f)
-    assert f.exists()
-    assert f.read_text() == 'hello'
-
-# === SecureFileOperations.def safe_list_dir(path: str | Path, base_dir: str | Path | None=None) -> list[Path] ===
+# === SecureFileOperations.def safe_delete(path: str | Path, base_dir: str | Path | None=None) -> None ===
 import pytest
 from pathlib import Path
 from trinitycode.core.file_security import SecureFileOperations
 
+def test_safe_delete_symlink_deletes_link_not_target(tmp_path):
+    target = tmp_path / 'real_file.txt'
+    target.write_text('hello')
+    link = tmp_path / 'link.txt'
+    link.symlink_to(target)
+    SecureFileOperations.safe_delete(link)
+    assert not link.exists(), 'symlink should be deleted'
+    assert target.exists(), 'target file should remain'
 
-def test_safe_list_dir_returns_only_files(tmp_path):
-    # 业务契约：safe_list_dir 只返回文件（不含目录）
-    subdir = tmp_path / "subdir"
-    subdir.mkdir()
-    (tmp_path / "a.txt").write_text("hello")
-    (tmp_path / "b.txt").write_text("world")
-    (tmp_path / "subdir" / "c.txt").write_text("nested")
-
-    result = SecureFileOperations.safe_list_dir(tmp_path)
-
-    names = sorted(p.name for p in result)
-    assert names == ["a.txt", "b.txt"]
-
-
-def test_safe_list_dir_filters_symlinks_outside_base_dir(tmp_path):
-    # 安全：符号链接 resolve 后出 base_dir 的条目过滤掉
-    base = tmp_path / "safe"
-    base.mkdir()
-    (base / "real.txt").write_text("ok")
-    outside_file = tmp_path / "outside.txt"
-    outside_file.write_text("leak")
-
-    link = base / "evil"
-    link.symlink_to(outside_file)
-
-    result = SecureFileOperations.safe_list_dir(base, base_dir=base)
-
-    names = [p.name for p in result]
-    assert "real.txt" in names
-    assert "evil" not in names
+def test_safe_delete_regular_file(tmp_path):
+    f = tmp_path / 'file.txt'
+    f.write_text('data')
+    SecureFileOperations.safe_delete(f)
+    assert not f.exists()

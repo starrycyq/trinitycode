@@ -388,3 +388,6 @@ def test__principles_section_non_python_whitespace_only_lines_preserved():
     spec = _spec(key_principles="pytest\n   \nGeneral principle\n\t\nAnother principle")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nGeneral principle\nAnother principle\n"
+
+# === _principles_section ===
+

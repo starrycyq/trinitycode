@@ -237,3 +237,9 @@ async def test_feedback_fix_async_run_tests_is_awaited():
     assert result[2] == []
     assert result[3] == []
     run_tests.assert_awaited_once_with("fixed code")
+
+# === _code_digest ===
+
+
+# === feedback_fix ===
+

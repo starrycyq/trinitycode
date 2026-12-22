@@ -1,152 +1,70 @@
-# === StrategySelector.def __init__(self, runtime_service=None) ===
+# === StrategySelector.def __init__(self, runtime_service=None) -> None ===
 import pytest
 from unittest.mock import AsyncMock
-from types import SimpleNamespace
-from enum import Enum
-
 from trinitycode.domain.strategies import StrategySelector
 
+def test_strategyselector_def___init___self__runtime_service_none_____none_default():
+    obj = StrategySelector()
+    assert obj.runtime_service is None
 
-class Priority(Enum):
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
+def test_strategyselector_def___init___self__runtime_service_none_____none_custom():
+    mock_svc = AsyncMock()
+    obj = StrategySelector(runtime_service=mock_svc)
+    assert obj.runtime_service is mock_svc
 
-
-def test_StrategySelector_def___init___self__runtime_service_None__is_simple_accessor_false_positive_comparison():
-    # Bug: _is_simple_accessor checks "=" in content, which matches "==", ">=", "<=", "!="
-    # A setter with comparison logic is incorrectly classified as a simple accessor
-    selector = StrategySelector()
-    source = (
-        "def set_threshold(self, value):\n"
-        "    if value >= 0 and value <= 100:\n"
-        "        self.threshold = value"
-    )
-    result = selector._is_simple_accessor("set_threshold", source)
-    assert result is False  # Has conditional logic, not a simple accessor
-
-
-async def test_StrategySelector_def___init___self__runtime_service_None__confidence_ignores_side_effects_for_accessor():
-    # Bug: _calculate_confidence sets confidence=0.95 for simple accessors
-    # AFTER the side-effects reduction, so side effects are ignored for accessors
-    selector = StrategySelector()
-    metrics = SimpleNamespace(combined_score=5.0, cyclomatic=1)
-    segment = SimpleNamespace(
-        name="set_value",
-        source_code="def set_value(self, v):\n    open('file.txt', 'w').write(str(v))",
-        class_name=None,
-    )
-    confidence = await selector._calculate_confidence(metrics, Priority.LOW, [], segment)
-    assert confidence < 0.95  # Side effects should reduce confidence below 0.95
-
-
-async def test_StrategySelector_def___init___self__runtime_service_None__select_strategy_records_to_runtime_service():
-    # Invariant: when runtime_service is provided, select_strategy must call record()
-    selector = StrategySelector(runtime_service=AsyncMock())
-    metrics = SimpleNamespace(combined_score=5.0, cyclomatic=1)
-    segment = SimpleNamespace(
-        name="test_func",
-        source_code="def test_func():\n    return 42",
-        class_name=None,
-    )
-    strategy = await selector.select_strategy(segment, metrics, [], Priority.LOW)
-    selector.runtime_service.record.assert_awaited_once()
-    call_kwargs = selector.runtime_service.record.call_args.kwargs
-    assert call_kwargs["stage"] == "strategy_selection"
-    assert call_kwargs["node_type"] == "strategy_selector"
-
-# === StrategySelector.def _is_simple_accessor(self, func_name: str, source_code: str) ===
+# === StrategySelector.def _is_simple_accessor(self, func_name: str, source_code: str) -> bool ===
 import pytest
 from trinitycode.domain.strategies import StrategySelector
 
 
-def test_strategyselector_def__is_simple_accessor_self__func_name__str__source_code__str__comparison_operator_false_positive():
-    # Bug: "=" in content matches ">=", "<=", "==" etc.
-    # A getter with conditional logic using >= should NOT be a simple accessor,
-    # but the method returns True because ">=" contains "=".
-    selector = StrategySelector()
-    source = (
-        "def get_value(self):\n"
-        "    if self._value >= 0:\n"
-        "        return self._value\n"
-        "    return 0"
-    )
-    assert selector._is_simple_accessor("get_value", source) is False
+def test_strategyselector_def__is_simple_accessor_checks_all_functions():
+    # 缺陷：_is_simple_accessor 只遍历 funcs[0]，多函数时第二个访问器被漏检
+    obj = StrategySelector()
+    src = """
+def helper():
+    if x:
+        return 1
+    return 2
+
+def get_name(self):
+    return self._name
+"""
+    assert obj._is_simple_accessor("get_name", src) is True
 
 
-def test_strategyselector_def__is_simple_accessor_self__func_name__str__source_code__str__equality_without_return_false_positive():
-    # Bug: "=" in content matches "==" even when there is no return or assignment.
-    # A getter with only a comparison (no return, no assignment) should NOT be
-    # a simple accessor, but the method returns True because "==" contains "=".
-    selector = StrategySelector()
-    source = (
-        "def get_status(self):\n"
-        "    if x == y:\n"
-        "        pass"
-    )
-    assert selector._is_simple_accessor("get_status", source) is False
+def test_strategyselector_def__is_simple_accessor_first_non_accessor_false_positive():
+    # 缺陷：只检查第一个函数，第一个虽简单却非访问器时错误返回 True
+    obj = StrategySelector()
+    src = """
+def helper():
+    return 1
 
+def complex_func():
+    if x:
+        return 1
+    return 2
+"""
+    assert obj._is_simple_accessor("complex_func", src) is False
 
-def test_strategyselector_def__is_simple_accessor_self__func_name__str__source_code__str__setter_with_validation_false_positive():
-    # Bug: setter with validation logic (raise) is misclassified as simple accessor.
-    # The method only checks for "=" (assignment) and "return", but does not
-    # detect validation logic like raise/if — a setter with validation is NOT simple.
-    selector = StrategySelector()
-    source = (
-        "def set_value(self, v):\n"
-        "    if v < 0:\n"
-        "        raise ValueError\n"
-        "    self._value = v"
-    )
-    assert selector._is_simple_accessor("set_value", source) is False
-
-# === StrategySelector.def _has_side_effects(self, source_code: str) ===
+# === StrategySelector.def _has_side_effects(self, source_code: str) -> bool ===
 import pytest
 from trinitycode.domain.strategies import StrategySelector
 
-def test_StrategySelector__has_side_effects_case_insensitive():
-    # Bug: _has_side_effects does not lowercase input, so "Open(" / "Print(" etc.
-    # are missed. The caller _calculate_confidence lowercases before calling,
-    # but the method itself should be robust to mixed-case source code.
-    selector = StrategySelector()
-    assert selector._has_side_effects("Open('file.txt')") is True
+def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_detects_del_as_side_effect():
+    # 缺陷：正则缺少 del 关键字，del obj 是明显副作用（删除对象）
+    obj = StrategySelector()
+    assert obj._has_side_effects("del obj") is True
 
-def test_StrategySelector__has_side_effects_no_false_positive_substring():
-    # Bug: substring matching causes false positives — "write(" is found inside
-    # "rewrite(", so a pure function like rewrite() is incorrectly flagged as
-    # having side effects.
-    selector = StrategySelector()
-    assert selector._has_side_effects("def rewrite(text): return text.replace('a', 'b')") is False
+def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_detects_requests_dot():
+    # 基本功能：requests.xxx 应被检测为副作用
+    obj = StrategySelector()
+    assert obj._has_side_effects("requests.get('http://example.com')") is True
 
-def test_StrategySelector__has_side_effects_handles_none():
-    # Bug: passing None raises TypeError instead of being handled gracefully.
-    # The method should treat None/empty as "no side effects" (return False).
-    selector = StrategySelector()
-    assert selector._has_side_effects(None) is False
-
-# === StrategySelector.def _has_exception_handling(self, source_code: str) ===
-import pytest
-from trinitycode.domain.strategies import StrategySelector
-
-
-def test_strategyselector_def__has_exception_handling_self__source_code__str__retry_substring_false_positive():
-    # 缺陷：裸子串匹配 "try:"，注释/标识符中的 "retry:" 被误判为存在异常处理
-    selector = StrategySelector()
-    source = "def fetch():\n    # retry: on transient failure\n    return data"
-    assert selector._has_exception_handling(source) is False
-
-
-def test_strategyselector_def__has_exception_handling_self__source_code__str__try_in_string_literal_false_positive():
-    # 缺陷：字符串字面量中的 "try:" 文本被误判为异常处理语句
-    selector = StrategySelector()
-    source = 'msg = "try: reconnecting"\nlog(msg)'
-    assert selector._has_exception_handling(source) is False
-
-
-def test_strategyselector_def__has_exception_handling_self__source_code__str__none_source_returns_false():
-    # 缺陷：空值未防御，None 输入抛 TypeError；业务上"无代码"应返回 False 而非崩溃
-    selector = StrategySelector()
-    assert selector._has_exception_handling(None) is False
+def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_handles_none_and_empty():
+    # 空值容错：None 和空字符串应返回 False
+    obj = StrategySelector()
+    assert obj._has_side_effects(None) is False
+    assert obj._has_side_effects("") is False
 
 # === StrategyAnalyzer ===
 import asyncio

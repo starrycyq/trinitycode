@@ -260,10 +260,12 @@ class StrategySelector:
             for n in ast.walk(tree)
             if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
         ]
-        if not funcs:
+        # 找同名函数——不检查 funcs[0]（源码含多个函数时检查错对象）
+        target = next((f for f in funcs if f.name == func_name), None)
+        if target is None:
             return False
 
-        for stmt in funcs[0].body:
+        for stmt in target.body:
             # 只允许裸 return / 单一赋值——验证逻辑（if/raise）不是简单访问器
             if not isinstance(stmt, ast.Return | ast.Assign | ast.AnnAssign):
                 return False
@@ -285,7 +287,8 @@ class StrategySelector:
 
         pattern = re.compile(
             r"\b(open|print|write|save|delete|create|update|insert|execute|commit)\("
-            r"|\brequests\.",
+            r"|\brequests\."
+            r"|\bdel\s",
             re.IGNORECASE,
         )
         return bool(pattern.search(source_code))

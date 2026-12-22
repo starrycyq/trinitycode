@@ -818,3 +818,6 @@ def test_coverage_analyzer_get_line_range_normal():
     start, end = analyzer._get_line_range(node)
     assert start == 1
     assert end == 2
+
+# === ASTAnalyzer.def __init__(self, source_paths: list[Path], runtime_service=None) -> None ===
+

@@ -163,7 +163,7 @@ class CodeSegment:
             + len(self.missing_lines) * 0.5
             + self.cyclomatic_complexity * 1.5
             + self.cognitive_complexity * 0.8
-            + ((100 - self.maintainability_index) * 0.2 if self.maintainability_index > 0 else 0.0)
+            + ((100 - self.maintainability_index) * 0.2)  # MI=0 → 满惩罚 20.0（不跳过）
         )
 
     @property
@@ -182,8 +182,8 @@ class CodeSegment:
 
     @property
     def is_fully_covered(self) -> bool:
-        """Check if segment is fully covered——missing_lines 非空调不算全覆。"""
-        return not self.missing_lines and self.coverage_percentage >= 100.0
+        """Check if segment is fully covered——missing_lines/missing_branches 非空或覆盖率不足不算全覆。"""
+        return not self.missing_lines and not self.missing_branches and self.coverage_percentage >= 100.0
 
     def get_excerpt(self, context_lines: int = 5) -> str:
         """Get code snippet for prompt."""
@@ -217,6 +217,7 @@ class CodeSegment:
             "source_code": self.source_code,
             "difficulty_score": self.difficulty_score,
             "coverage_percentage": self.coverage_percentage,
+            "is_fully_covered": self.is_fully_covered,  # 序列化不丢字段
             "validation_errors": list(self.validation_errors),  # 独立副本——不别名
             "generation_history": dict(self.generation_history),  # 独立副本
         }
@@ -228,6 +229,11 @@ class CodeSegment:
         Note: The AST node may not be restored from serialization.
         If source_code is available and valid, attempt to parse it.
         """
+        # 必填键校验——缺失时明确报错（不 KeyError 裸抛）
+        for key in ("file", "name", "start_line", "end_line"):
+            if key not in data:
+                raise ValueError(f"CodeSegment.from_dict 缺少必填键: {key!r}")
+
         # Try to restore AST node from source code
         node = None
         source_code = data.get("source_code", "")
@@ -268,7 +274,7 @@ class CodeSegment:
             maintainability_index=data.get("maintainability_index", 0.0),
             source_code=source_code,
             validation_errors=list(data.get("validation_errors", [])),  # 独立副本
-            generation_history=data.get("generation_history", {}),  # 恢复生成历史
+            generation_history=dict(data.get("generation_history", {})),  # 独立副本——不别名 data dict
         )
 
 

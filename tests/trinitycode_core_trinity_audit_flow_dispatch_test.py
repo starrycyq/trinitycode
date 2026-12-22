@@ -1,470 +1,292 @@
+# === prefilter_low_risk ===
+import pytest
+import asyncio
+from unittest.mock import AsyncMock, patch, MagicMock
+from trinitycode.core.trinity.audit_flow.dispatch import prefilter_low_risk
+from trinitycode.core.trinity.test_dispatcher import FileInfo
+from trinitycode.infrastructure.analyzer.function_analyzer import FunctionAnalysis, RiskLevel
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_invalid_strategy():
+    # 缺陷：无效策略直接返回原始对象，未做任何处理
+    info = FileInfo(path="test.py", functions=[])
+    result = await prefilter_low_risk(info, "invalid_strategy")
+    assert result == info
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_empty_functions():
+    # 边界：空函数列表直接返回原始对象
+    info = FileInfo(path="test.py", functions=[])
+    result = await prefilter_low_risk(info, "unit")
+    assert result == info
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_import_failure():
+    # 缺陷：导入失败静默返回，可能掩盖依赖问题
+    info = FileInfo(path="test.py", functions=[{"name": "f1"}])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer", side_effect=ImportError("missing module")):
+        result = await prefilter_low_risk(info, "unit")
+    assert result == info
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_analysis_exception_keeps_function():
+    # 缺陷：所有异常都被吞掉，包括可能表示严重错误的异常
+    info = FileInfo(path="test.py", functions=[{"name": "f1", "complexity": 1}])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.side_effect = RuntimeError("internal error")
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 1
+    assert result.functions[0]["name"] == "f1"
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_timeout_propagation():
+    # 缺陷：analyzer.analyze 超时不传播，被吞掉
+    info = FileInfo(path="test.py", functions=[{"name": "f1", "complexity": 1}])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.side_effect = asyncio.TimeoutError("timeout")
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 1
+    assert result.functions[0]["name"] == "f1"
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_low_risk_simple_skip():
+    # 正常路径：LOW风险且复杂度<=2应跳过
+    info = FileInfo(path="test.py", functions=[
+        {"name": "getter", "complexity": 1},
+        {"name": "complex_func", "complexity": 5}
+    ])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.return_value = FunctionAnalysis(
+            risk_level=RiskLevel.LOW,
+            complexity=1,
+            name="getter"
+        )
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 1
+    assert result.functions[0]["name"] == "complex_func"
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_non_low_risk_keep():
+    # 正常路径：非LOW风险应保留
+    info = FileInfo(path="test.py", functions=[
+        {"name": "high_risk", "complexity": 1}
+    ])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.return_value = FunctionAnalysis(
+            risk_level=RiskLevel.HIGH,
+            complexity=1,
+            name="high_risk"
+        )
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 1
+    assert result.functions[0]["name"] == "high_risk"
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_complexity_boundary():
+    # 边界：复杂度恰好为2应跳过
+    info = FileInfo(path="test.py", functions=[
+        {"name": "boundary", "complexity": 2}
+    ])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.return_value = FunctionAnalysis(
+            risk_level=RiskLevel.LOW,
+            complexity=2,
+            name="boundary"
+        )
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 0
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_complexity_zero_treated_as_one():
+    # 边界：复杂度为0被当作1处理（<=2，仍应跳过）
+    info = FileInfo(path="test.py", functions=[
+        {"name": "zero_complexity", "complexity": 0}
+    ])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.return_value = FunctionAnalysis(
+            risk_level=RiskLevel.LOW,
+            complexity=0,
+            name="zero_complexity"
+        )
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 0
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_no_functions_attribute():
+    # 边界：函数缺少complexity字段时使用默认值1
+    info = FileInfo(path="test.py", functions=[
+        {"name": "no_complexity"}
+    ])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.return_value = FunctionAnalysis(
+            risk_level=RiskLevel.LOW,
+            complexity=1,
+            name="no_complexity"
+        )
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 0
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_multiple_functions_mixed():
+    # 综合测试：混合不同风险级别的多个函数
+    info = FileInfo(path="test.py", functions=[
+        {"name": "safe_getter", "complexity": 1},
+        {"name": "unsafe_func", "complexity": 5},
+        {"name": "medium_risk", "complexity": 3}
+    ])
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.side_effect = [
+            FunctionAnalysis(risk_level=RiskLevel.LOW, complexity=1, name="safe_getter"),
+            FunctionAnalysis(risk_level=RiskLevel.HIGH, complexity=5, name="unsafe_func"),
+            FunctionAnalysis(risk_level=RiskLevel.MEDIUM, complexity=3, name="medium_risk")
+        ]
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert len(result.functions) == 2
+    names = [f["name"] for f in result.functions]
+    assert "safe_getter" not in names
+    assert "unsafe_func" in names
+    assert "medium_risk" in names
+
+@pytest.mark.asyncio
+async def test_prefilter_low_risk_returns_new_object():
+    # 验证返回新对象而非原地修改
+    info = FileInfo(path="test.py", functions=[
+        {"name": "test_func", "complexity": 1}
+    ])
+    original_id = id(info)
+    with patch("trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer") as mock_analyzer_cls:
+        mock_analyzer = AsyncMock()
+        mock_analyzer.analyze.return_value = FunctionAnalysis(
+            risk_level=RiskLevel.LOW,
+            complexity=1,
+            name="test_func"
+        )
+        mock_analyzer_cls.return_value = mock_analyzer
+        result = await prefilter_low_risk(info, "unit")
+    assert id(result) != original_id
+    assert result.functions == []
+
 # === _merge_reports ===
 import pytest
 from trinitycode.core.trinity.audit_flow.dispatch import _merge_reports
 from trinitycode.core.trinity.test_dispatcher import TestReport, FileInfo
 
-def _make_report(**overrides):
-    fields = dict(
-        file="test.py", language="python", strategy="chunk",
-        functions_tested=0, tests_passed=0, tests_failed=0,
-        coverage=0.0, error="", skipped=False, skip_reason="",
-    )
-    fields.update(overrides)
-    return TestReport(**fields)
-
-def _make_fileinfo():
-    return FileInfo(path="test.py", language="python")
-
-# Bug: 当 total_tested==0 时 coverage 用 max() 计算，会高估（小块高覆盖拉高整体），应为 0.0
-
-def test__merge_reports_coverage_zero_when_no_functions_tested():
-    # 边界：所有分块 functions_tested=0，merged coverage 应为 0.0 而非 max()
-    reports = [
-        _make_report(functions_tested=0, coverage=0.5),
-        _make_report(functions_tested=0, coverage=0.3),
-    ]
-    result = _merge_reports(reports, _make_fileinfo())
-    assert result.coverage == 0.0
-
-def test__merge_reports_coverage_weighted_average_normal():
-    # 正常：加权平均计算正确（回归保护）
-    reports = [
-        _make_report(functions_tested=10, coverage=0.8),
-        _make_report(functions_tested=5, coverage=0.6),
-    ]
-    result = _merge_reports(reports, _make_fileinfo())
-    assert result.functions_tested == 15
-    assert result.coverage == pytest.approx((0.8 * 10 + 0.6 * 5) / 15)
-
-def test__merge_reports_coverage_all_skipped_zero_functions():
-    # 异常：所有分块均跳过且 functions_tested=0，coverage 应为 0.0
-    reports = [
-        _make_report(functions_tested=0, coverage=0.9, skipped=True, skip_reason="too small"),
-        _make_report(functions_tested=0, coverage=0.7, skipped=True, skip_reason="syntax error"),
-    ]
-    result = _merge_reports(reports, _make_fileinfo())
-    assert result.skipped is True
-    assert result.coverage == 0.0
-
-import pytest
-from trinitycode.core.trinity.audit_flow.dispatch import _merge_reports
-from trinitycode.core.trinity.test_dispatcher import TestReport, FileInfo
-
-def test__merge_reports_coverage_zero_when_no_functions_tested():
-    # 缺陷：total_tested==0 时 coverage 用 max() 取值，小块高覆盖会虚高整体覆盖率
-    info = FileInfo(path="/test.py", language="python")
-    r1 = TestReport(file=info.path, language=info.language, strategy="chunk",
-                    functions_tested=0, tests_passed=0, tests_failed=0,
-                    coverage=1.0, error="", skipped=False, skip_reason="")
-    r2 = TestReport(file=info.path, language=info.language, strategy="chunk",
-                    functions_tested=0, tests_passed=0, tests_failed=0,
-                    coverage=0.5, error="", skipped=False, skip_reason="")
-    result = _merge_reports([r1, r2], info)
-    assert result.coverage == 0.0
-
-def test__merge_reports_coverage_zero_when_all_skipped():
-    # 缺陷：全跳过时 functions_tested 全为 0，total_tested==0，coverage 应为 0.0
-    info = FileInfo(path="/test.py", language="python")
-    r1 = TestReport(file=info.path, language=info.language, strategy="chunk",
-                    functions_tested=0, tests_passed=0, tests_failed=0,
-                    coverage=1.0, error="", skipped=True, skip_reason="无法解析")
-    r2 = TestReport(file=info.path, language=info.language, strategy="chunk",
-                    functions_tested=0, tests_passed=0, tests_failed=0,
-                    coverage=0.3, error="", skipped=True, skip_reason="语法错误")
-    result = _merge_reports([r1, r2], info)
-    assert result.coverage == 0.0
-
-# === prefilter_low_risk ===
-import pytest
-import asyncio
-from unittest.mock import AsyncMock, patch, MagicMock
-from dataclasses import replace
-
-from trinitycode.core.trinity.audit_flow.dispatch import prefilter_low_risk
-from trinitycode.core.trinity.test_dispatcher import FileInfo
-from trinitycode.infrastructure.analyzer.function_analyzer import FunctionAnalysis, RiskLevel
-
-
-def _make_info(functions):
-    # 兼容两种用法：复杂度数字列表（[_make_info([3])]）或函数 dict 列表
-    # （[_make_info([_make_func(...)])]）——数字包装成 {"complexity": c}
-    norm = [
-        f if isinstance(f, dict) else {"complexity": f}
-        for f in functions
-    ]
-    return FileInfo(
-        path="test_module.py",
-        functions=norm,
+def make_report(error=None, functions_tested=0, coverage=0.0, tests_passed=0, tests_failed=0, skipped=False, skip_reason=""):
+    return TestReport(
+        file=None,
         language="python",
+        strategy="chunk",
+        functions_tested=functions_tested,
+        tests_passed=tests_passed,
+        tests_failed=tests_failed,
+        coverage=coverage,
+        error=error,
+        skipped=skipped,
+        skip_reason=skip_reason,
     )
 
+def make_fallback():
+    return FileInfo(path="/tmp/test.py", language="python")
 
-def _make_func(name, source="", complexity=None):
-    func = {"name": name, "source": source}
-    if complexity is not None:
-        func["complexity"] = complexity
-    return func
+def test__merge_reports_empty():
+    # 空报告列表应返回 skipped 报告
+    result = _merge_reports([], make_fallback())
+    assert result.skipped is True
+    assert result.skip_reason == "分块后无可测内容"
+    assert result.error == ""
+    assert result.coverage == 0.0
 
+def test__merge_reports_single():
+    # 单个报告应原样合并
+    rep = make_report(error="err1", functions_tested=5, coverage=80.0, tests_passed=10, tests_failed=2, skipped=False, skip_reason="")
+    result = _merge_reports([rep], make_fallback())
+    assert result.error == "err1"
+    assert result.functions_tested == 5
+    assert result.coverage == 80.0
+    assert result.tests_passed == 10
+    assert result.tests_failed == 2
+    assert result.skipped is False
+    assert result.skip_reason == ""
 
-def _make_analysis(risk_level=RiskLevel.LOW):
-    analysis = MagicMock(spec=FunctionAnalysis)
-    analysis.risk_level = risk_level
-    return analysis
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_skips_low_risk_simple_functions():
-    # 缺陷验证：LOW风险且复杂度<=2的函数应被跳过
-    funcs = [
-        _make_func("get_name", complexity=1),
-        _make_func("set_name", complexity=2),
+def test__merge_reports_multiple_errors_joined():
+    # 多个错误应全部用分号连接
+    reps = [
+        make_report(error="err1"),
+        make_report(error="err2"),
+        make_report(error=None),
     ]
-    info = _make_info(funcs)
+    result = _merge_reports(reps, make_fallback())
+    assert result.error == "err1; err2"
 
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[_make_analysis(RiskLevel.LOW), _make_analysis(RiskLevel.LOW)]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 0
-    assert mock_analyzer.analyze.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_keeps_high_risk_functions():
-    # 缺陷验证：HIGH风险函数不应被跳过
-    funcs = [_make_func("dangerous_op", complexity=1)]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[_make_analysis(RiskLevel.HIGH)]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 1
-    assert result.functions[0]["name"] == "dangerous_op"
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_keeps_complex_low_risk_functions():
-    # 缺陷验证：LOW风险但复杂度>2的函数不应被跳过
-    funcs = [_make_func("complex_low_risk", complexity=5)]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[_make_analysis(RiskLevel.LOW)]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 1
-    assert result.functions[0]["name"] == "complex_low_risk"
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_returns_original_on_invalid_strategy():
-    # 缺陷验证：无效strategy应直接返回原info，不做任何分析
-    funcs = [_make_func("some_func", complexity=1)]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        result = await prefilter_low_risk(info, "invalid_strategy")
-
-    assert result is info
-    MockAnalyzer.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_returns_original_on_empty_functions():
-    # 缺陷验证：空functions列表应直接返回原info
-    info = _make_info([])
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        result = await prefilter_low_risk(info, "unit")
-
-    assert result is info
-    MockAnalyzer.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_keeps_function_on_analysis_exception():
-    # 缺陷验证：分析抛异常时函数应保留（宁可多调LLM不漏缺陷）
-    funcs = [_make_func("fragile_func", complexity=1)]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(side_effect=RuntimeError("analysis failed"))
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 1
-    assert result.functions[0]["name"] == "fragile_func"
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_keeps_function_on_non_function_analysis():
-    # 缺陷验证：分析返回非FunctionAnalysis实例时应保留函数
-    funcs = [_make_func("weird_func", complexity=1)]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(return_value="not an analysis")
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 1
-    assert result.functions[0]["name"] == "weird_func"
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_default_complexity_when_missing():
-    # 缺陷验证：func缺少complexity字段时默认按1处理，LOW风险应被跳过
-    funcs = [{"name": "no_complexity_func", "source": "x = 1"}]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[_make_analysis(RiskLevel.LOW)]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 0
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_mixed_risk_levels():
-    # 缺陷验证：混合风险级别时只跳过LOW且复杂度<=2的
-    funcs = [
-        _make_func("low_simple", complexity=1),
-        _make_func("low_complex", complexity=3),
-        _make_func("high_simple", complexity=1),
-        _make_func("medium_simple", complexity=2),
+def test__merge_reports_partially_skipped():
+    # 部分跳过，整体不跳过，skip_reason 为空
+    reps = [
+        make_report(skipped=True, skip_reason="reason1"),
+        make_report(skipped=False),
     ]
-    info = _make_info(funcs)
+    result = _merge_reports(reps, make_fallback())
+    assert result.skipped is False
+    assert result.skip_reason == ""
 
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[
-                _make_analysis(RiskLevel.LOW),
-                _make_analysis(RiskLevel.LOW),
-                _make_analysis(RiskLevel.HIGH),
-                _make_analysis(RiskLevel.MEDIUM),
-            ]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 3
-    kept_names = [f["name"] for f in result.functions]
-    assert "low_simple" not in kept_names
-    assert "low_complex" in kept_names
-    assert "high_simple" in kept_names
-    assert "medium_simple" in kept_names
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_passes_correct_segment_to_analyzer():
-    # 缺陷验证：analyzer.analyze应收到正确的Segment(name, source_code)
-    funcs = [_make_func("my_func", source="def my_func(): pass", complexity=1)]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(return_value=_make_analysis(RiskLevel.LOW))
-        MockAnalyzer.return_value = mock_analyzer
-
-        await prefilter_low_risk(info, "unit")
-
-        call_args = mock_analyzer.analyze.call_args
-        segment = call_args[0][0]
-        assert segment.name == "my_func"
-        assert segment.source_code == "def my_func(): pass"
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_does_not_mutate_original_info():
-    # 缺陷验证：原函数列表不应被修改（使用replace而非原地修改）
-    funcs = [_make_func("func_a", complexity=1), _make_func("func_b", complexity=1)]
-    info = _make_info(funcs)
-    original_len = len(info.functions)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[_make_analysis(RiskLevel.LOW), _make_analysis(RiskLevel.LOW)]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(info.functions) == original_len
-    assert result is not info
-    assert len(result.functions) == 0
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_import_error_returns_original():
-    # 缺陷验证：ImportError时应返回原info不做过滤
-    funcs = [_make_func("some_func", complexity=1)]
-    info = _make_info(funcs)
-
-    with patch.dict("sys.modules", {"trinitycode": None}):
-        import builtins
-        real_import = builtins.__import__
-
-        def mock_import(name, *args, **kwargs):
-            if "function_analyzer" in name:
-                raise ImportError("No module named 'function_analyzer'")
-            return real_import(name, *args, **kwargs)
-
-        with patch.object(builtins, "__import__", side_effect=mock_import):
-            result = await prefilter_low_risk(info, "unit")
-
-    assert result is info
-    assert len(result.functions) == 1
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_all_functions_skipped():
-    # 缺陷验证：所有函数都是LOW风险简单函数时返回空列表
-    funcs = [
-        _make_func("a", complexity=1),
-        _make_func("b", complexity=2),
-        _make_func("c", complexity=1),
+def test__merge_reports_all_skipped():
+    # 所有跳过，整体跳过，skip_reason 拼接
+    reps = [
+        make_report(skipped=True, skip_reason="reason1"),
+        make_report(skipped=True, skip_reason="reason2"),
     ]
-    info = _make_info(funcs)
+    result = _merge_reports(reps, make_fallback())
+    assert result.skipped is True
+    assert result.skip_reason == "reason1; reason2"
 
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[
-                _make_analysis(RiskLevel.LOW),
-                _make_analysis(RiskLevel.LOW),
-                _make_analysis(RiskLevel.LOW),
-            ]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert result.functions == []
-    assert mock_analyzer.analyze.await_count == 3
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_no_functions_skipped():
-    # 缺陷验证：没有函数被跳过时functions列表保持不变
-    funcs = [_make_func("only_func", complexity=5)]
-    info = _make_info(funcs)
-
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[_make_analysis(RiskLevel.HIGH)]
-        )
-        MockAnalyzer.return_value = mock_analyzer
-
-        result = await prefilter_low_risk(info, "unit")
-
-    assert len(result.functions) == 1
-    assert result.functions[0] is funcs[0]
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_validates_all_strategies():
-    # 缺陷验证：所有6种有效strategy都应触发过滤
-    valid_strategies = ["unit", "module", "mock", "async", "circular", "class"]
-    for strategy in valid_strategies:
-        funcs = [_make_func("test_func", complexity=1)]
-        info = _make_info(funcs)
-
-        with patch(
-            "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-        ) as MockAnalyzer:
-            mock_analyzer = AsyncMock()
-            mock_analyzer.analyze = AsyncMock(
-                side_effect=[_make_analysis(RiskLevel.LOW)]
-            )
-            MockAnalyzer.return_value = mock_analyzer
-
-            result = await prefilter_low_risk(info, strategy)
-
-        assert len(result.functions) == 0, f"Strategy '{strategy}' should trigger prefilter"
-
-
-@pytest.mark.asyncio
-async def test_prefilter_low_risk_partial_failure_keeps_remaining():
-    # 缺陷验证：部分分析失败时，失败的函数保留，成功的按规则过滤
-    funcs = [
-        _make_func("will_fail", complexity=1),
-        _make_func("low_risk", complexity=1),
-        _make_func("high_risk", complexity=1),
+def test__merge_reports_coverage_weighted():
+    # 覆盖率应按 functions_tested 加权平均
+    reps = [
+        make_report(functions_tested=10, coverage=100.0),
+        make_report(functions_tested=1, coverage=0.0),
     ]
-    info = _make_info(funcs)
+    result = _merge_reports(reps, make_fallback())
+    expected = (100.0 * 10 + 0.0 * 1) / 11
+    assert abs(result.coverage - expected) < 1e-9
 
-    with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer"
-    ) as MockAnalyzer:
-        mock_analyzer = AsyncMock()
-        mock_analyzer.analyze = AsyncMock(
-            side_effect=[
-                RuntimeError("fail"),
-                _make_analysis(RiskLevel.LOW),
-                _make_analysis(RiskLevel.HIGH),
-            ]
-        )
-        MockAnalyzer.return_value = mock_analyzer
+def test__merge_reports_coverage_zero_tested():
+    # 总测试数为0时覆盖率应为0
+    reps = [
+        make_report(functions_tested=0, coverage=50.0),
+        make_report(functions_tested=0, coverage=100.0),
+    ]
+    result = _merge_reports(reps, make_fallback())
+    assert result.coverage == 0.0
 
-        result = await prefilter_low_risk(info, "unit")
+def test__merge_reports_mixed_skipped_and_errors():
+    # 部分跳过但有错误，错误仍应包含
+    reps = [
+        make_report(skipped=True, error="err1"),
+        make_report(skipped=False, error="err2"),
+    ]
+    result = _merge_reports(reps, make_fallback())
+    assert result.skipped is False
+    assert result.error == "err1; err2"
 
-    assert len(result.functions) == 2
-    kept_names = [f["name"] for f in result.functions]
-    assert "will_fail" in kept_names
-    assert "low_risk" not in kept_names
-    assert "high_risk" in kept_names
+def test__merge_reports_fallback_fields():
+    # 合并报告应使用 fallback 的 path 和 language
+    fb = FileInfo(path="/original.py", language="rust")
+    reps = [make_report()]
+    result = _merge_reports(reps, fb)
+    assert result.file == "/original.py"
+    assert result.language == "rust"

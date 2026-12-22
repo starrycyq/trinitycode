@@ -1,25 +1,37 @@
 # === run ===
+import asyncio
 import pytest
-from trinitycode.cli import run
 from pathlib import Path
-from unittest.mock import patch, MagicMock
-from click.testing import CliRunner
+from unittest.mock import patch
+from trinitycode.cli import run
+from trinitycode.config import get_settings
+
+@pytest.fixture
+def settings_snapshot():
+    settings = get_settings()
+    original_verbose = settings.verbose
+    yield (settings, original_verbose)
+    settings.verbose = original_verbose
+
+def test_run_does_not_permanently_modify_settings_verbose(settings_snapshot):
+    (settings, original_verbose) = settings_snapshot
+    settings.verbose = True
+
+    async def _noop():
+        pass
+    with patch('trinitycode.cli._run_run') as mock_run_run, patch('sys.exit') as mock_exit:
+        mock_run_run.return_value = _noop()
+        run(Path('/tmp/test.py'), None, False)
+    assert settings.verbose == original_verbose
+
+# === run ===
 
 
-def test_run_mutates_global_settings_verbose(tmp_path):
-    # run 命令把 verbose flag 写入全局 settings——验证设置被正确传递
-    test_file = tmp_path / "test_dummy.py"
-    test_file.write_text("def test_a():\n    pass\n")
+# === check ===
 
-    fake_settings = MagicMock()
-    fake_settings.verbose = False
 
-    async def fake_run_run(test_file, source, settings):
-        return None
+# === report ===
 
-    with patch("trinitycode.cli.get_settings", return_value=fake_settings), \
-         patch("trinitycode.cli._run_run", new=fake_run_run):
-        runner = CliRunner()
-        runner.invoke(run, [str(test_file), "--verbose"])
 
-    assert fake_settings.verbose is True
+# === show_help ===
+

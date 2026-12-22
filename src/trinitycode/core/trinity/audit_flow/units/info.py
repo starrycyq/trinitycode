@@ -74,6 +74,16 @@ def importable_names_from_code(code: str) -> list[str]:
     except (SyntaxError, ValueError):
         return names
 
+    def _collect_names(target):
+        """递归提取赋值目标中的所有 Name——含嵌套元组 a, (b, c) = ..."""
+        if isinstance(target, ast.Name):
+            if target.id not in seen:
+                seen.add(target.id)
+                names.append(target.id)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for el in target.elts:
+                _collect_names(el)
+
     def _collect(stmts):
         for node in stmts:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -82,21 +92,18 @@ def importable_names_from_code(code: str) -> list[str]:
                     names.append(node.name)
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
-                    if isinstance(t, ast.Name):
-                        if t.id not in seen:
-                            seen.add(t.id)
-                            names.append(t.id)
-                    elif isinstance(t, (ast.Tuple, ast.List)):
-                        for el in t.elts:
-                            if isinstance(el, ast.Name) and el.id not in seen:
-                                seen.add(el.id)
-                                names.append(el.id)
+                    _collect_names(t)
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 if node.target.id not in seen:
                     seen.add(node.target.id)
                     names.append(node.target.id)
+            # for/while 循环变量也是模块级可导入名
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                _collect_names(node.target)
+                _collect(node.body)
+                _collect(getattr(node, "orelse", []))
             # 模块级条件块内的定义也是模块级（条件导入）
-            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.While)):
                 _collect(node.body)
                 _collect(getattr(node, "orelse", []))
                 if isinstance(node, ast.Try):
