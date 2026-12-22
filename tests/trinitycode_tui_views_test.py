@@ -315,7 +315,7 @@ def test_update_file_info_lines_zero_for_unreadable_file(tmp_path):
 
     content = view.query_one.return_value.update.call_args[0][0]
     lines_part = content.split("行数")[1].split("\n")[0]
-    assert "0" not in lines_part  # Expected: should not show "0" for unreadable file
+    assert "N/A" in lines_part  # 不可读文件显示 N/A，不是误导性的 0
 
 
 def test_update_file_info_nonexistent_file_shows_error(tmp_path):
@@ -335,7 +335,8 @@ from trinitycode.tui.views import WorkflowView
 
 
 def _make_preset_view(preset=None, spec=None, history=(0.0, 0, 0.0), **kwargs):
-    view = MagicMock(spec=WorkflowView)
+    # 不用 spec=WorkflowView——engine 是实例属性（不在类上），spec 会禁止访问
+    view = MagicMock()
     view.engine.get_preset.return_value = preset
     view.engine.get_preset_spec.return_value = spec
     view._preset_history_stats.return_value = history
@@ -503,7 +504,11 @@ def test_WorkflowView_def_prev_step_self__normal_back_from_step2():
     with patch.object(WorkflowView, "_update_step_display") as upd:
         view.prev_step()
     assert view.current_step == 1
-    view.post_message.assert_called_once_with(view.StepChanged(1))
+    # StepChanged 实例无 __eq__——比较 step 属性而非实例相等
+    assert view.post_message.call_count == 1
+    sent = view.post_message.call_args.args[0]
+    assert isinstance(sent, WorkflowView.StepChanged)
+    assert sent.step == 1
     upd.assert_called_once()
 
 
@@ -534,13 +539,15 @@ from trinitycode.tui.views import WorkflowView
 
 
 def _make_file_view(current_step=1, selected_file=None, **kwargs):
-    """Create a WorkflowView without Textual app initialization."""
+    """Create a WorkflowView without Textual app initialization.
+
+    注意：不设 display——Textual DOM 的 display property setter 需要 styles
+    （__new__ 绕过 __init__ 时未初始化会 AttributeError）。
+    """
     view = WorkflowView.__new__(WorkflowView)
     view.engine = MagicMock()
     view.project_path = Path("/tmp")
-    view.display = False
     view.current_step = current_step
-    self_selected_file = selected_file
     view.selected_file = selected_file
     view.selected_preset = None
     return view
@@ -593,14 +600,18 @@ from pathlib import Path
 from trinitycode.tui.views import WorkflowView
 
 
-def _make_event(item_name="preset-1", list_id="preset-select-list", item=None):
+def _make_event(item_name="preset-1", list_id="preset-select-list", item="auto", no_item=False):
+    # item 默认构造（auto）——原默认 None 会让所有选中事件变成空事件
     event = MagicMock()
     event.list_view.id = list_id
-    if item is not None:
+    if no_item:
+        event.item = None
+    elif item == "auto":
         event.item = MagicMock()
         event.item.name = item_name
     else:
-        event.item = None
+        event.item = item
+        event.item.name = item_name
     return event
 
 
@@ -642,7 +653,7 @@ def test_on_list_view_selected_none_item_does_not_crash():
     view.current_step = 2
     with patch.object(view, '_update_preset_detail') as mock_detail, \
          patch.object(view, 'next_step') as mock_next:
-        event = _make_event(item=None)
+        event = _make_event(item=None, no_item=True)
         view.on_list_view_selected(event)
         assert view.selected_preset is None
         mock_detail.assert_not_called()

@@ -4,6 +4,15 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第十四批：tui/views.py + utils/report_generator.py 收尾（2026-12-22）
+
+- **views.py（15 红）**：_load_presets 错误被"暂无预设"覆盖（has_error 标志）、list_presets 返回 None 被当空列表（单列 __error__）；_update_file_info 不可读文件行数显示误导性 0（N/A）+ 返回成功与否供推进判断；on_file_tree 文件信息失败仍推进步骤（不推进）；_update_preset_detail name/desc None 渲染 "None"；on_list_view_selected step 1 无守卫可跳过文件选择（加 current_step guard）；PresetsView.refresh_list 非 sqlite 异常传播（except Exception）+ 循环中途出错半截数据残留（出错时 clear）；selected_id 泄漏 __error__ 哨兵（过滤）
+- **report_generator.py（18 红）**：删除两个重复 __post_init__（编辑事故）；TestReport 全字段默认值（无参构造）；to_dict test_suites None 崩溃 + code_structure None 伪造全 0（原样 None）+ dependency_graph 浅拷贝共享嵌套 list；detailed_analyses 丢 error_category；_classify_failures unknown 不归类但 sum 口径不一致（加 unclassified 第四类）；_generate_actionable_suggestions 后半段直取下标覆盖前半容错（全 .get）+ 无 test design 计数建议（补）；_build_test_suites 缺文件静默丢（保留 0 计条目）+ 语法错误文件回退子串计数（行首正则）；_build_coverage_report None coverage 伪造非零行覆盖率与零行数矛盾（line_coverage=0）；html/markdown summary/coverage_report None 崩溃（or {}）
+- **夹具修复（两文件共 6 处）**：_make_report×3 / _run×2 重复定义互相遮蔽（改名隔离）；_make_preset_view spec 限制实例属性；_make_file_view display 触发 DOM setter（__new__ 无 styles）；_make_event item 默认 None；StepChanged 实例无 __eq__（改比较 step 属性）
+- **审计期望修正**：账目少计抛错与"未执行全 0"合法场景矛盾（只拒超额）；markdown 状态断言大小写
+
+实测：views 58/58、report_generator 58/58 全绿，全套 264 全绿。**自举裁决全部完成：14 批 × 240+ 红，全部转绿。**
+
 ### 自举裁决第十三批：5 文件混合（2026-12-22）
 
 - **presets.py**：load_preset/get_preset_info 查表不归一化（"  default  " 查不到）——strip 后查找；list_presets 构造在守卫外 + YAMLError 未捕获——构造进 try、补 YAMLError；非字符串名 AttributeError——isinstance 校验。测试夹具：names[0] 对 dict 是整数键查找——next(iter(names))

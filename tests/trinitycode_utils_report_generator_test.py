@@ -359,14 +359,26 @@ def test_TestSuiteReport_rejects_inconsistent_counts():
     assert valid.errors == 3
     assert valid.coverage_percent == 85.0
     assert valid.quality_score == 80.0
-    # 账目不平应被拒绝
+    # 账目少计不抛（与“未执行”合法场景兼容——_build_test_suites：test_count>0 但全 0）：
+    # 只有超额（和 > test_count）被拒绝；“未执行”的合法状态需要账目小于总数。
+    under = TestSuiteReport(
+        test_file="suite.py",
+        test_count=10,
+        passed=4,
+        failed=3,
+        errors=2,  # 4+3+2=9 < 10：未执行/未收齐——合法构造，不抛
+        coverage_percent=85.0,
+        quality_score=80.0,
+    )
+    assert under.errors == 2
+    # 超额必须拒绝（账目不能凭空多出测试）
     with pytest.raises(ValueError):
         TestSuiteReport(
             test_file="suite.py",
             test_count=10,
             passed=4,
             failed=3,
-            errors=2,  # 4+3+2=9 != 10
+            errors=4,  # 4+3+4=11 > 10
             coverage_percent=85.0,
             quality_score=80.0,
         )
@@ -779,8 +791,12 @@ from trinitycode.utils.report_generator import ReportGenerator
 
 
 def _run(gen, failure_analysis_report, classification, coverage_report):
-    return gen._generate_actionable_suggestions(
-        failure_analysis_report, classification, coverage_report
+    import asyncio
+
+    return asyncio.run(
+        gen._generate_actionable_suggestions(
+            failure_analysis_report, classification, coverage_report
+        )
     )
 
 
@@ -1192,7 +1208,7 @@ from unittest.mock import AsyncMock, MagicMock
 from trinitycode.utils.report_generator import ReportGenerator
 
 
-def _run(coro):
+def _run_async(coro):
     return asyncio.run(coro)
 
 
@@ -1206,7 +1222,7 @@ def mock_report():
 def test_save_report_json_normal_path(mock_report, tmp_path):
     # 正常路径不变量：json 格式应写入 test_report.json，返回该路径，文件内容与 to_dict() 一致
     gen = ReportGenerator()
-    result = _run(gen.save_report(mock_report, tmp_path, "json"))
+    result = _run_async(gen.save_report(mock_report, tmp_path, "json"))
     assert result == tmp_path / "test_report.json"
     assert result.exists()
     with open(result, encoding="utf-8") as f:
@@ -1219,7 +1235,7 @@ def test_save_report_none_report_raises_meaningful_error(tmp_path):
     # 业务上应抛 ValueError/TypeError 表明非法输入；且非法输入不应写出任何文件
     gen = ReportGenerator()
     with pytest.raises((ValueError, TypeError)):
-        _run(gen.save_report(None, tmp_path, "json"))
+        _run_async(gen.save_report(None, tmp_path, "json"))
     assert not (tmp_path / "test_report.json").exists()
 
 
@@ -1229,7 +1245,7 @@ def test_save_report_invalid_format_raises_without_side_effects(mock_report, tmp
     output_dir = tmp_path / "out"
     gen = ReportGenerator()
     with pytest.raises(ValueError):
-        _run(gen.save_report(mock_report, output_dir, "xml"))
+        _run_async(gen.save_report(mock_report, output_dir, "xml"))
     assert not output_dir.exists()
 
 
@@ -1237,7 +1253,7 @@ def test_save_report_html_uses_generator_and_writes_file(mock_report, tmp_path):
     # html 路径不变量：应调用 _generate_html_report 并把返回内容写入 .html 文件
     gen = ReportGenerator()
     gen._generate_html_report = AsyncMock(return_value="<html>report</html>")
-    result = _run(gen.save_report(mock_report, tmp_path, "html"))
+    result = _run_async(gen.save_report(mock_report, tmp_path, "html"))
     assert result == tmp_path / "test_report.html"
     assert result.read_text(encoding="utf-8") == "<html>report</html>"
     gen._generate_html_report.assert_awaited_once_with(mock_report)
@@ -1246,7 +1262,7 @@ def test_save_report_html_uses_generator_and_writes_file(mock_report, tmp_path):
 def test_save_report_uppercase_format_should_be_accepted(mock_report, tmp_path):
     # Bug: format="JSON" 抛 ValueError；format 应大小写不敏感，与 "json" 等价
     gen = ReportGenerator()
-    result = _run(gen.save_report(mock_report, tmp_path, "JSON"))
+    result = _run_async(gen.save_report(mock_report, tmp_path, "JSON"))
     assert result.exists()
     assert result.suffix == ".json"
 
@@ -1260,7 +1276,7 @@ import pytest
 from trinitycode.utils.report_generator import ReportGenerator, TestReport, TestSuiteReport
 
 
-def _make_report(**overrides):
+def _make_report_html(**overrides):
     """Build a minimal TestReport using the same kwargs as generate_report()."""
     fields = {
         "project_name": "demo_project",
@@ -1289,16 +1305,16 @@ def test_reportgenerator_def__generate_html_report_self__report__testreport__sta
         ("warning", "#ffc107"),
         ("fail", "#dc3545"),
     ]:
-        html = _render(_make_report(summary={"overall_status": status}))
+        html = _render(_make_report_html(summary={"overall_status": status}))
         assert f"background: {color}" in html, f"status {status} should use color {color}"
 
-    html_unknown = _render(_make_report(summary={"overall_status": "bogus_status"}))
+    html_unknown = _render(_make_report_html(summary={"overall_status": "bogus_status"}))
     assert "#6c757d" in html_unknown, "unknown status must fall back to gray"
 
 
 def test_reportgenerator_def__generate_html_report_self__report__testreport__zero_tests_no_division_by_zero():
     # 边界: 0 个测试时不得触发除零；空套件列表也应能渲染完整 HTML
-    html_empty = _render(_make_report(test_suites=[]))
+    html_empty = _render(_make_report_html(test_suites=[]))
     assert "<!DOCTYPE html>" in html_empty
     assert "demo_project" in html_empty
 
@@ -1311,7 +1327,7 @@ def test_reportgenerator_def__generate_html_report_self__report__testreport__zer
         coverage_percent=0.0,
         quality_score=0.8,
     )
-    html_zero = _render(_make_report(test_suites=[zero_suite]))
+    html_zero = _render(_make_report_html(test_suites=[zero_suite]))
     assert "<!DOCTYPE html>" in html_zero
     assert "test_empty.py" in html_zero
 
@@ -1319,7 +1335,7 @@ def test_reportgenerator_def__generate_html_report_self__report__testreport__zer
 def test_reportgenerator_def__generate_html_report_self__report__testreport__summary_none_no_crash():
     # 缺陷: report.summary 为 None 时 report.summary.get(...) 直接 AttributeError；
     # 业务期望: 缺省 summary 也能渲染出带默认灰色徽章的 HTML，而不是崩溃
-    html = _render(_make_report(summary=None))
+    html = _render(_make_report_html(summary=None))
     assert "<!DOCTYPE html>" in html
     assert "#6c757d" in html  # 未知状态的默认灰色徽章
 
@@ -1351,7 +1367,7 @@ except ImportError:
     )
 
 
-def _make_report(**overrides):
+def _make_report_md(**overrides):
     """构造最小可用 TestReport; overrides 覆盖默认字段."""
     kwargs = dict(
         project_name="demo_proj",
@@ -1416,20 +1432,20 @@ def _make_report(**overrides):
 
 def test_reportgenerator_generate_markdown_report_normal_path():
     # 正常路径: 报告各段落应完整渲染; 强断言验证项目名/套件名/状态/建议条目均出现
-    report = _make_report()
+    report = _make_report_md()
     md = asyncio.run(ReportGenerator()._generate_markdown_report(report))
     assert isinstance(md, str)
     assert md.strip() != ""
     assert "demo_proj" in md
     assert "test_a.py" in md
-    assert "pass" in md
+    assert "PASS" in md  # 状态渲染为全大写（PASS/WARNING/FAIL）
     assert "Add more edge case tests." in md
 
 
 def test_reportgenerator_generate_markdown_report_zero_total_tests():
     # 缺陷: total_tests=0 时若直接计算通过率会 ZeroDivisionError;
     # 业务期望: 渲染 0% 或 N/A, 不崩溃; 空套件列表不应渲染任何套件文件名
-    report = _make_report(
+    report = _make_report_md(
         summary={
             "overall_status": "pass",
             "total_test_files": 0,
@@ -1468,7 +1484,7 @@ def test_reportgenerator_generate_markdown_report_zero_total_tests():
 def test_reportgenerator_generate_markdown_report_none_coverage_report():
     # 缺陷: coverage_report=None 时直接取字段会 TypeError/AttributeError;
     # 业务期望: 覆盖率段落渲染为 N/A 或 0, 其余段落照常, 不崩溃
-    report = _make_report(coverage_report=None)
+    report = _make_report_md(coverage_report=None)
     md = asyncio.run(ReportGenerator()._generate_markdown_report(report))
     assert isinstance(md, str)
     assert "demo_proj" in md
@@ -1491,7 +1507,7 @@ def test_reportgenerator_generate_markdown_report_summary_without_failure_analys
         "high_issues": 0,
         "total_issues": 0,
     }
-    report = _make_report(summary=summary)
+    report = _make_report_md(summary=summary)
     md = asyncio.run(ReportGenerator()._generate_markdown_report(report))
     assert isinstance(md, str)
     assert "demo_proj" in md

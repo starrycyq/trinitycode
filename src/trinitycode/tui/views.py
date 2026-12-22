@@ -260,21 +260,26 @@ class WorkflowView(Container):
         lv.clear()
         try:
             presets = []
+            has_error = False
             result = self.engine.list_presets()
             if result is None:
-                result = []
+                # list_presets 返回 None——引擎异常，不是“暂无预设”
+                lv.append(ListItem(Label(f"[{C.RED}]读取失败: list_presets() 返回 None[/]", markup=True), name="__error__"))
+                return
             for preset_id in result:
                 preset = self.engine.get_preset(preset_id)
                 if preset is None:
                     preset = {}
                 if not isinstance(preset, dict):
                     lv.append(ListItem(Label(f"[{C.RED}]预设数据异常: {type(preset).__name__}[/]", markup=True), name="__error__"))
+                    has_error = True
                     continue
                 presets.append((preset_id, preset))
 
             if not presets:
-                lv.append(ListItem(Label(f"[{C.MUTED}]暂无预设[/]", markup=True), name="__empty__"))
-                return
+                if not has_error:
+                    lv.append(ListItem(Label(f"[{C.MUTED}]暂无预设[/]", markup=True), name="__empty__"))
+                return  # 已报错——不再用“暂无预设”覆盖错误反馈
 
             for preset_id, preset in presets:
                 name = preset.get("name", "")
@@ -287,20 +292,21 @@ class WorkflowView(Container):
         except Exception as e:  # 非 sqlite 异常也优雅降级
             lv.append(ListItem(Label(f"[{C.RED}]读取失败: {e}[/]", markup=True), name="__error__"))
 
-    def _update_file_info(self, path: Path) -> None:
-        """更新文件信息面板。"""
+    def _update_file_info(self, path: Path) -> bool:
+        """更新文件信息面板。返回是否成功（供步骤推进判断）。"""
         try:
             if not path.exists():
                 content = f"[{C.RED}]读取失败: 文件不存在: {path}[/]"
                 self.query_one("#file-info-content", Static).update(content)
-                return
+                return False
             size = path.stat().st_size
-            lines = 0
+            lines: int | None = None
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as f:
                     lines = sum(1 for _ in f)
             except Exception:
-                pass  # 不可读——行数如实记 0
+                pass  # 不可读——行数显示 N/A（不是误导性的 0）
+            lines_str = str(lines) if lines is not None else "N/A"
             # 大小格式化：B/KB/MB
             if size < 1024:
                 size_str = f"{size} B"
@@ -315,16 +321,20 @@ class WorkflowView(Container):
                 f"\n"
                 f"[{C.MUTED}]类型:[/]   [{C.CYAN}]{suffix}[/]\n"
                 f"[{C.MUTED}]大小:[/]   [{C.TEXT}]{size_str}[/]\n"
-                f"[{C.MUTED}]行数:[/]   [{C.TEXT}]{lines}[/]\n"
+                f"[{C.MUTED}]行数:[/]   [{C.TEXT}]{lines_str}[/]\n"
                 f"\n"
                 f"[{C.MUTED} italic]Enter 进入下一步[/]"
             )
         except Exception as e:
             content = f"[{C.RED}]读取失败: {e}[/]"
+            success = False
+        else:
+            success = True
         try:
             self.query_one("#file-info-content", Static).update(content)
         except Exception:
             pass  # 未挂载——不崩
+        return success
 
     def _update_preset_detail(self, preset_id: str | None) -> None:
         """更新预设详情面板。"""
@@ -339,8 +349,8 @@ class WorkflowView(Container):
         try:
             preset = (engine.get_preset(preset_id) if engine else {}) or {}
             spec = (engine.get_preset_spec(preset_id) if engine else {}) or {}
-            name = preset.get("name") or spec.get("name", "") or ""
-            desc = preset.get("description") or spec.get("description", "") or ""
+            name = preset.get("name") or spec.get("name") or ""
+            desc = preset.get("description") or spec.get("description") or ""
             pipeline = spec.get("pipeline") or preset.get("pipeline") or []
 
             # 统计该预设历史执行情况
@@ -431,10 +441,13 @@ class WorkflowView(Container):
             return  # 拒绝 None 路径——不更新状态
         path = Path(event.path)
         self.selected_file = path  # 先更新状态
+        info_ok = True
         try:
-            self._update_file_info(path)
+            info_ok = self._update_file_info(path)
         except Exception:
-            pass  # 文件信息失败（含未挂载）——状态已更新，不崩
+            info_ok = False  # 文件信息失败（含未挂载）——状态已更新，不崩
+        if not info_ok:
+            return  # 文件不存在/不可读——不推进步骤
         if self.current_step == 1:
             self.next_step()
         elif self.current_step == 2:
@@ -445,6 +458,8 @@ class WorkflowView(Container):
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if event.list_view.id == "preset-select-list":
+            if self.current_step == 1:
+                return  # step 1 未选文件——预设选择无效（不能跳过文件选择步骤）
             if event.item and event.item.name and event.item.name not in ("__error__", "__empty__"):
                 self.selected_preset = event.item.name
                 self._update_preset_detail(event.item.name)
@@ -595,14 +610,18 @@ class PresetsView(Container):
                     f"  [{C.MUTED}]节点数:[/] [{C.CYAN}]{node_count}[/]"
                 )
                 lv.append(ListItem(Label(label_text, markup=True), name=preset_id))
-        except (sqlite3.Error, sqlite3.OperationalError) as e:
+        except Exception as e:  # 非 sqlite 异常也优雅降级
+            lv.clear()  # 循环中途出错——清掉半截数据，只留错误项（不误导用户）
             lv.append(ListItem(Label(f"[{C.RED}]读取失败: {e}[/]", markup=True), name="__error__"))
 
     @property
     def selected_id(self) -> str | None:
         lv = self.query_one("#presets-list", ListView)
         child = lv.highlighted_child
-        return child.name if child else None
+        # 忽略 __error__/__empty__ 哨兵——错误/空项不是可选预设
+        if child and child.name and child.name not in ("__error__", "__empty__"):
+            return child.name
+        return None
 
     def get_detail(self, preset_id: str) -> dict[str, Any]:
         preset = self.engine.get_preset(preset_id) or {}

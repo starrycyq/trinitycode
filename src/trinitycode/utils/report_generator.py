@@ -7,7 +7,7 @@ All methods are async and support multiple output formats.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -29,19 +29,6 @@ class TestSuiteReport:
     errors: int
     coverage_percent: float
     quality_score: float
-
-    def __post_init__(self) -> None:
-        """构造校验——负数计数/覆盖率越界是非法状态。"""
-        for name in ("test_count", "passed", "failed", "errors"):
-            v = getattr(self, name)
-            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
-                raise ValueError(f"{name} 必须是非负整数，实际 {v!r}")
-        if self.passed + self.failed + self.errors > self.test_count:
-            raise ValueError("passed+failed+errors 不能超过 test_count")
-        if not (0.0 <= self.coverage_percent <= 100.0):
-            raise ValueError(f"coverage_percent 必须在 [0,100]，实际 {self.coverage_percent!r}")
-        if not (0.0 <= self.quality_score <= 100.0):
-            raise ValueError(f"quality_score 必须在 [0,100]，实际 {self.quality_score!r}")
 
     def __post_init__(self) -> None:
         """构造校验——负数计数/覆盖率越界是非法状态。"""
@@ -89,36 +76,27 @@ class CodeStructureInfo:
         if self.average_complexity < 0:
             raise ValueError(f"average_complexity 不能为负，实际 {self.average_complexity!r}")
 
-    def __post_init__(self) -> None:
-        """构造校验——负数计数/复杂度越界是非法状态。"""
-        for name in ("total_files", "total_functions", "total_classes", "total_lines"):
-            v = getattr(self, name)
-            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
-                raise ValueError(f"{name} 必须是非负整数，实际 {v!r}")
-        if self.average_complexity < 0:
-            raise ValueError(f"average_complexity 不能为负，实际 {self.average_complexity!r}")
-
 
 @dataclass
 class TestReport:
     """Complete test generation report."""
 
-    project_name: str
-    generated_at: str
-    summary: dict[str, Any]
-    test_suites: list[TestSuiteReport]
-    coverage_report: dict[str, Any]
-    code_quality_analysis: list[CodeQualityIssue]
-    code_structure: CodeStructureInfo
-    improvement_suggestions: list[str]
-    reasoning_chain_summary: dict[str, Any]
+    project_name: str = ""
+    generated_at: str = ""
+    summary: dict[str, Any] = field(default_factory=dict)
+    test_suites: list[TestSuiteReport] = field(default_factory=list)
+    coverage_report: dict[str, Any] = field(default_factory=dict)
+    code_quality_analysis: list[CodeQualityIssue] = field(default_factory=list)
+    code_structure: CodeStructureInfo | None = None
+    improvement_suggestions: list[str] = field(default_factory=list)
+    reasoning_chain_summary: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON export——独立副本（不别名内部状态）。"""
         return {
             "project_name": self.project_name,
             "generated_at": self.generated_at,
-            "summary": {k: (dict(v) if isinstance(v, dict) else v) for k, v in self.summary.items()},  # 深拷贝嵌套 dict
+            "summary": {k: (dict(v) if isinstance(v, dict) else v) for k, v in (self.summary or {}).items()},  # 深拷贝嵌套 dict
             "test_suites": [
                 {
                     "test_file": s.test_file,
@@ -129,9 +107,9 @@ class TestReport:
                     "coverage_percent": s.coverage_percent,
                     "quality_score": s.quality_score,
                 }
-                for s in self.test_suites
+                for s in (self.test_suites or [])  # None 容错——视为空列表
             ],
-            "coverage_report": dict(self.coverage_report),  # 独立副本
+            "coverage_report": dict(self.coverage_report) if self.coverage_report else {},  # 独立副本
             "code_quality_analysis": [
                 {
                     "severity": i.severity,
@@ -140,19 +118,27 @@ class TestReport:
                     "description": i.description,
                     "suggestion": i.suggestion,
                 }
-                for i in self.code_quality_analysis
+                for i in (self.code_quality_analysis or [])
             ],
-            "code_structure": {
-                "total_files": self.code_structure.total_files if self.code_structure else 0,
-                "total_functions": self.code_structure.total_functions if self.code_structure else 0,
-                "total_classes": self.code_structure.total_classes if self.code_structure else 0,
-                "total_lines": self.code_structure.total_lines if self.code_structure else 0,
-                "average_complexity": self.code_structure.average_complexity if self.code_structure else 0.0,
-                "high_complexity_functions": list(self.code_structure.high_complexity_functions) if self.code_structure else [],
-                "dependency_graph": dict(self.code_structure.dependency_graph) if self.code_structure else {},
-            },
-            "improvement_suggestions": list(self.improvement_suggestions),  # 独立副本
-            "reasoning_chain_summary": dict(self.reasoning_chain_summary),  # 独立副本
+            # None code_structure 原样输出 None（不伪造全 0 结构）
+            "code_structure": (
+                {
+                    "total_files": self.code_structure.total_files,
+                    "total_functions": self.code_structure.total_functions,
+                    "total_classes": self.code_structure.total_classes,
+                    "total_lines": self.code_structure.total_lines,
+                    "average_complexity": self.code_structure.average_complexity,
+                    "high_complexity_functions": list(self.code_structure.high_complexity_functions),
+                    "dependency_graph": {
+                        k: list(v)
+                        for k, v in self.code_structure.dependency_graph.items()  # 深拷贝嵌套 list
+                    },
+                }
+                if self.code_structure
+                else None
+            ),
+            "improvement_suggestions": list(self.improvement_suggestions or []),  # 独立副本
+            "reasoning_chain_summary": dict(self.reasoning_chain_summary) if self.reasoning_chain_summary else {},  # 独立副本
         }
 
 
@@ -206,6 +192,7 @@ class ReportGenerator:
             analysis_report["detailed_analyses"].append(
                 {
                     "failure_type": ftype,  # 保留类型信息
+                    "error_category": ecat,  # 保留错误分类（关联每条详析与其类别）
                     "root_cause": analysis.get("root_cause", ""),
                     "fix_suggestion": analysis.get("fix_suggestion", ""),
                     "is_fixable_in_test": analysis.get("is_fixable_in_test", False),
@@ -224,6 +211,7 @@ class ReportGenerator:
             "test_design_issues": 0,
             "code_defects": 0,
             "environment_issues": 0,
+            "unclassified": 0,  # 未知/缺失类型单列——与 _analyze_failures 口径一致（不伪造环境结论）
         }
 
         for analysis in failure_analyses:
@@ -232,8 +220,10 @@ class ReportGenerator:
                 classification["test_design_issues"] += 1
             elif ftype == "code_defect":
                 classification["code_defects"] += 1
-            # 未知/缺失 failure_type 不计入任何类（与 _analyze_failures 口径一致——
-            # 不把 unknown 误归入 environment_issues）
+            elif ftype == "environment_issue":
+                classification["environment_issues"] += 1
+            else:
+                classification["unclassified"] += 1  # unknown/缺失不计入任何已知类
 
         return classification
 
@@ -246,33 +236,34 @@ class ReportGenerator:
         """Generate actionable, specific suggestions."""
         suggestions = []
 
-        total_failures = failure_analysis_report.get("total_failures") or 0  # 缺失/None → 0
-        classification_test = classification.get("test_design_issues", 0) or 0
-        test_design_rate = (
-            classification_test / total_failures
-            if total_failures > 0
-            else 0
-        )
+        # 全 .get 容错——缺失键/None 按零处理
+        total_failures = failure_analysis_report.get("total_failures") or 0
+        classification_test = classification.get("test_design_issues") or 0
+        code_defects = classification.get("code_defects") or 0
+        environment_issues = classification.get("environment_issues") or 0
 
-        if classification["code_defects"] > 0:
+        if classification_test > 0:
             suggestions.append(
-                f"Found {classification['code_defects']} code defects. "
+                f"Found {classification_test} test design issues. "
+                "These are issues with the generated tests themselves. "
+                "Review test design patterns and improve API usage."
+            )
+
+        if code_defects > 0:
+            suggestions.append(
+                f"Found {code_defects} code defects. "
                 "These are actual bugs in the source code that tests discovered. "
                 "Review and fix these defects to improve code quality."
             )
 
-        if classification["environment_issues"] > 0:
+        if environment_issues > 0:
             suggestions.append(
-                f"Found {classification['environment_issues']} environment issues. "
+                f"Found {environment_issues} environment issues. "
                 "These may be due to missing dependencies, configuration problems, "
                 "or test environment setup issues."
             )
 
-        test_design_rate = (
-            classification["test_design_issues"] / failure_analysis_report["total_failures"]
-            if failure_analysis_report["total_failures"] > 0
-            else 0
-        )
+        test_design_rate = classification_test / total_failures if total_failures > 0 else 0
         if test_design_rate > 0.5:
             suggestions.append(
                 f"Test design issue rate is {test_design_rate:.1%}. "
@@ -392,7 +383,19 @@ class ReportGenerator:
 
         for test_file in test_files:
             if not test_file.exists():
-                continue  # 不静默丢弃——文件不存在就跳过（如实）
+                # 不静默丢——缺失文件也给条目（test_count=0，如实反映"未生成"）
+                suites.append(
+                    TestSuiteReport(
+                        test_file=test_file.name,
+                        test_count=0,
+                        passed=0,
+                        failed=0,
+                        errors=0,
+                        coverage_percent=0.0,
+                        quality_score=0.8,
+                    )
+                )
+                continue
 
             content = test_file.read_text(encoding="utf-8", errors="ignore")
             # 只数真正的测试函数（def test_ 开头——排除注释/字符串里的）
@@ -405,7 +408,10 @@ class ReportGenerator:
                     and n.name.startswith("test_")
                 )
             except SyntaxError:
-                test_count = content.count("def test_")
+                # 语法错误的文件退回行首匹配（注释/字符串里的 def test_ 不计）
+                import re as _re
+
+                test_count = len(_re.findall(r"^\s*def test_", content, _re.MULTILINE))
 
             # 不编造 pass/fail——无真实执行数据时全 0（调用方拿到真实结果后覆盖）
             suite = TestSuiteReport(
@@ -456,7 +462,8 @@ class ReportGenerator:
             # coverage=None——从 generation_result 取，tests_run 一致性
             tests_run = generation_result.total_tests_passed + generation_result.total_tests_failed
             return {
-                "line_coverage": generation_result.final_coverage,
+                # 行级数据不存在——行数未知（0）时不得声称非零行覆盖率（比例自洽）
+                "line_coverage": 0.0,
                 "branch_coverage": 0.0,
                 "overall_coverage": generation_result.final_coverage,
                 "total_lines": 0,
@@ -681,7 +688,11 @@ class ReportGenerator:
             "fail": "#dc3545",
         }
 
-        status = report.summary.get("overall_status", "unknown")
+        # summary/coverage_report None 容错（不崩溃，渲染默认灰色徽章）
+        summary = report.summary or {}
+        coverage_report = report.coverage_report or {}
+        reasoning_chain = report.reasoning_chain_summary or {}
+        status = summary.get("overall_status", "unknown")
         color = status_color.get(status, "#6c757d")
 
         html = f'''<!DOCTYPE html>
@@ -780,24 +791,24 @@ class ReportGenerator:
     <div class="card">
         <h2>📊 Summary</h2>
         <div class="metric">
-            <div class="metric-value">{report.summary.get('total_tests', 0)}</div>
+            <div class="metric-value">{summary.get('total_tests', 0)}</div>
             <div class="metric-label">Total Tests</div>
         </div>
         <div class="metric">
             <div class="metric-value" style="color: #28a745;">
-                {report.summary.get('tests_passed', 0)}
+                {summary.get('tests_passed', 0)}
             </div>
             <div class="metric-label">Passed</div>
         </div>
         <div class="metric">
             <div class="metric-value" style="color: #dc3545;">
-                {report.summary.get('tests_failed', 0)}
+                {summary.get('tests_failed', 0)}
             </div>
             <div class="metric-label">Failed</div>
         </div>
         <div class="metric">
             <div class="metric-value">
-                {report.summary.get('line_coverage', 0):.1f}%
+                {summary.get('line_coverage', 0):.1f}%
             </div>
             <div class="metric-label">Line Coverage</div>
         </div>
@@ -805,14 +816,14 @@ class ReportGenerator:
 
     <div class="card">
         <h2>📈 Coverage</h2>
-        <p>Line Coverage: {report.coverage_report.get('line_coverage', 0):.1f}%</p>
+        <p>Line Coverage: {coverage_report.get('line_coverage', 0):.1f}%</p>
         <div class="coverage-bar">
             <div class="coverage-fill"
-                 style="width: {report.coverage_report.get('line_coverage', 0):.1f}%">
+                 style="width: {coverage_report.get('line_coverage', 0):.1f}%">
             </div>
         </div>
         <p style="margin-top: 10px;">
-            Branch Coverage: {report.coverage_report.get('branch_coverage', 0):.1f}%
+            Branch Coverage: {coverage_report.get('branch_coverage', 0):.1f}%
         </p>
     </div>
 
@@ -858,12 +869,12 @@ class ReportGenerator:
 
     <div class="card">
         <h2>🧠 Reasoning Chain Summary</h2>
-        <p>Total Tests: {report.reasoning_chain_summary.get('total_tests', 0)}</p>
+        <p>Total Tests: {reasoning_chain.get('total_tests', 0)}</p>
         <p>
             Coverage Improvement:
-            {report.reasoning_chain_summary.get('coverage_improvement', 0):.1f}%
+            {reasoning_chain.get('coverage_improvement', 0):.1f}%
         </p>
-        <p>Success Rate: {report.reasoning_chain_summary.get('success_rate', 0):.1f}%</p>
+        <p>Success Rate: {reasoning_chain.get('success_rate', 0):.1f}%</p>
     </div>
 </body>
 </html>'''
@@ -884,7 +895,11 @@ class ReportGenerator:
             "fail": "❌",
         }
 
-        status = report.summary.get("overall_status", "unknown")
+        # summary/coverage_report None 容错
+        summary = report.summary or {}
+        coverage_report = report.coverage_report or {}
+        reasoning_chain = report.reasoning_chain_summary or {}
+        status = summary.get("overall_status", "unknown")
         emoji = status_emoji.get(status, "❓")
 
         test_suites_table = "".join(
@@ -908,19 +923,19 @@ class ReportGenerator:
 
 ## 📊 Summary
 
-- **Total Tests:** {report.summary.get('total_tests', 0)}
-- **Passed:** {report.summary.get('tests_passed', 0)}
-- **Failed:** {report.summary.get('tests_failed', 0)}
-- **Line Coverage:** {report.summary.get('line_coverage', 0):.1f}%
-- **Branch Coverage:** {report.summary.get('branch_coverage', 0):.1f}%
+- **Total Tests:** {summary.get('total_tests', 0)}
+- **Passed:** {summary.get('tests_passed', 0)}
+- **Failed:** {summary.get('tests_failed', 0)}
+- **Line Coverage:** {summary.get('line_coverage', 0):.1f}%
+- **Branch Coverage:** {summary.get('branch_coverage', 0):.1f}%
 
 ## 📈 Coverage
 
-- **Line Coverage:** {report.coverage_report.get('line_coverage', 0):.1f}%
-- **Branch Coverage:** {report.coverage_report.get('branch_coverage', 0):.1f}%
-- **Overall Coverage:** {report.coverage_report.get('overall_coverage', 0):.1f}%
-- **Tests Run:** {report.coverage_report.get('tests_run', 0)}
-- **Success Rate:** {report.coverage_report.get('success_rate', 0):.1f}%
+- **Line Coverage:** {coverage_report.get('line_coverage', 0):.1f}%
+- **Branch Coverage:** {coverage_report.get('branch_coverage', 0):.1f}%
+- **Overall Coverage:** {coverage_report.get('overall_coverage', 0):.1f}%
+- **Tests Run:** {coverage_report.get('tests_run', 0)}
+- **Success Rate:** {coverage_report.get('success_rate', 0):.1f}%
 
 ## 📁 Test Suites
 
@@ -938,9 +953,9 @@ class ReportGenerator:
 
 ## 🧠 Reasoning Chain Summary
 
-- **Total Tests:** {report.reasoning_chain_summary.get('total_tests', 0)}
-- **Coverage Improvement:** {report.reasoning_chain_summary.get('coverage_improvement', 0):.1f}%
-- **Success Rate:** {report.reasoning_chain_summary.get('success_rate', 0):.1f}%
+- **Total Tests:** {reasoning_chain.get('total_tests', 0)}
+- **Coverage Improvement:** {reasoning_chain.get('coverage_improvement', 0):.1f}%
+- **Success Rate:** {reasoning_chain.get('success_rate', 0):.1f}%
 
 ---
 *Generated by TrinityCode v3.2.0*
