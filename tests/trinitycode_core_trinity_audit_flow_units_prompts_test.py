@@ -6,7 +6,7 @@ from trinitycode.core.trinity.audit_flow.spec import StrategySpec
 
 def _make_spec(key_principles: str) -> StrategySpec:
     """Helper: create a StrategySpec with given key_principles."""
-    return StrategySpec(key_principles=key_principles)
+    return _spec(key_principles=key_principles)
 
 
 # ---------------------------------------------------------------------------
@@ -250,49 +250,49 @@ from trinitycode.core.trinity.audit_flow.spec import StrategySpec
 
 def test__principles_section_python_returns_raw():
     # Normal: is_python=True returns principles verbatim with header
-    spec = StrategySpec(key_principles="Use pytest\nAssert correct behavior")
+    spec = _spec(key_principles="Use pytest\nAssert correct behavior")
     result = _principles_section(spec, is_python=True)
     assert result == "## 关键原则\nUse pytest\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_filters_pytest():
     # Non-Python: pytest lines should be filtered out
-    spec = StrategySpec(key_principles="Use pytest for testing\nAssert correct behavior")
+    spec = _spec(key_principles="Use pytest for testing\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_filters_monkeypatch():
     # Non-Python: monkeypatch lines should be filtered out
-    spec = StrategySpec(key_principles="Use monkeypatch to patch\nAssert correct behavior")
+    spec = _spec(key_principles="Use monkeypatch to patch\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_filters_asyncio():
     # Non-Python: asyncio lines should be filtered out
-    spec = StrategySpec(key_principles="Use asyncio for async\nAssert correct behavior")
+    spec = _spec(key_principles="Use asyncio for async\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_filters_import_source_module():
     # Non-Python: 'import 源模块' lines should be filtered out
-    spec = StrategySpec(key_principles="import 源模块 for testing\nAssert correct behavior")
+    spec = _spec(key_principles="import 源模块 for testing\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_case_insensitive():
     # Non-Python: filtering should be case-insensitive (PYTEST, Monkeypatch, etc.)
-    spec = StrategySpec(key_principles="Use PYTEST for testing\nUse Monkeypatch to patch\nAssert correct behavior")
+    spec = _spec(key_principles="Use PYTEST for testing\nUse Monkeypatch to patch\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_all_filtered_fallback():
     # All lines filtered → fallback text used
-    spec = StrategySpec(key_principles="pytest\nmonkeypatch\nasyncio\nimport 源模块")
+    spec = _spec(key_principles="pytest\nmonkeypatch\nasyncio\nimport 源模块")
     result = _principles_section(spec, is_python=False)
     assert result == (
         "## 关键原则（通用）\n"
@@ -304,7 +304,7 @@ def test__principles_section_non_python_all_filtered_fallback():
 
 def test__principles_section_non_python_empty_string_fallback():
     # Empty string → fallback text used
-    spec = StrategySpec(key_principles="")
+    spec = _spec(key_principles="")
     result = _principles_section(spec, is_python=False)
     assert result == (
         "## 关键原则（通用）\n"
@@ -316,7 +316,7 @@ def test__principles_section_non_python_empty_string_fallback():
 
 def test__principles_section_non_python_none_crash():
     # Bug: key_principles=None crashes with AttributeError; business logic should treat None as empty → fallback
-    spec = StrategySpec(key_principles=None)
+    spec = _spec(key_principles=None)
     result = _principles_section(spec, is_python=False)
     assert result == (
         "## 关键原则（通用）\n"
@@ -328,62 +328,63 @@ def test__principles_section_non_python_none_crash():
 
 def test__principles_section_python_none_string():
     # Bug: key_principles=None with is_python=True crashes; business logic should return header with empty content
-    spec = StrategySpec(key_principles=None)
+    spec = _spec(key_principles=None)
     result = _principles_section(spec, is_python=True)
     assert result == "## 关键原则\n\n"
 
 
 def test__principles_section_non_python_incomplete_filter_unittest():
     # Bug: 'unittest' not in regex — line not filtered for non-Python
-    spec = StrategySpec(key_principles="Use unittest for testing\nAssert correct behavior")
+    spec = _spec(key_principles="Use unittest for testing\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_incomplete_filter_mock():
     # Bug: 'mock' not in regex — line not filtered for non-Python
-    spec = StrategySpec(key_principles="Use mock to mock\nAssert correct behavior")
+    spec = _spec(key_principles="Use mock to mock\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_mixed_kept_and_filtered():
     # Mixed: some lines filtered, some kept, order preserved
-    spec = StrategySpec(key_principles="pytest line\nGeneral principle\nmonkeypatch line\nAnother principle")
+    spec = _spec(key_principles="pytest line\nGeneral principle\nmonkeypatch line\nAnother principle")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nGeneral principle\nAnother principle\n"
 
 
 def test__principles_section_non_python_trailing_newline_stripped():
     # Trailing newline in original is stripped from output
-    spec = StrategySpec(key_principles="General principle\n")
+    spec = _spec(key_principles="General principle\n")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nGeneral principle\n"
 
 
 def test__principles_section_non_python_incomplete_filter_fixture():
     # Bug: 'fixture' (pytest fixture) not in regex — leaks to non-Python output
-    spec = StrategySpec(key_principles="Use fixture for setup\nAssert correct behavior")
+    spec = _spec(key_principles="Use fixture for setup\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_incomplete_filter_parametrize():
     # Bug: 'parametrize' (pytest.mark.parametrize) not in regex — leaks to non-Python output
-    spec = StrategySpec(key_principles="Use parametrize for cases\nAssert correct behavior")
+    spec = _spec(key_principles="Use parametrize for cases\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_import_without_source_module():
     # Bug: 'import module' (without 源模块) not filtered — regex only matches literal 'import 源模块'
-    spec = StrategySpec(key_principles="import module for testing\nAssert correct behavior")
+    spec = _spec(key_principles="import module for testing\nAssert correct behavior")
     result = _principles_section(spec, is_python=False)
     assert result == "## 关键原则（通用）\nAssert correct behavior\n"
 
 
 def test__principles_section_non_python_whitespace_only_lines_preserved():
-    # Whitespace-only lines are not filtered (regex doesn't match), creating blank lines in output
-    spec = StrategySpec(key_principles="pytest\n   \nGeneral principle\n\t\nAnother principle")
+    # 裁决（2026-12-22）：与 whitespace_only 矛盾——定纯空白行过滤（输出干净）。
+    # pytest 过滤、"   " 纯空白过滤、General principle 保留、"\t" 过滤、Another 保留
+    spec = _spec(key_principles="pytest\n   \nGeneral principle\n\t\nAnother principle")
     result = _principles_section(spec, is_python=False)
-    assert result == "## 关键原则（通用）\n\nGeneral principle\n\nAnother principle\n"
+    assert result == "## 关键原则（通用）\nGeneral principle\nAnother principle\n"

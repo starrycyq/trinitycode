@@ -4,6 +4,25 @@
 
 ## v3.3.0（未发布）
 
+### 自举裁决第六批：units/prompts.py 34 红（2026-12-22）
+
+_principles_section 的防御性缺口：
+- key_principles=None 容错（Python 返回 "## 关键原则\n\n"；非 Python 走 fallback）
+- 过滤词表扩充：unittest/fixture/parametrize/mock/\bimport\b（泛匹配）
+- 空行（""）保留；纯空白行（"   "）过滤（裁决矛盾测试：定过滤语义）
+- strip 行为：join 后整体去首尾（中间空行保留）
+
+夹具修复：测试直接构造 StrategySpec 缺 8 必填参数——批量改用 _spec 夹具。
+实测：prompts 产物 37/37 全绿。
+
+### 自举裁决第五批：utils/report_generator.py 37 红（2026-12-22）
+
+报告生成校验/一致性缺口：TestSuiteReport/CodeStructureInfo 校验、
+to_dict 独立副本、_analyze_failures unknown 计入、_classify_failures 口径一致、
+total_failures 容错、_build_test_suites AST 数真实测试函数、_build_coverage_report
+is not None + tests_run 一致性、_build_summary total_errors/tests_skipped + 全失败 fail、
+save_report 格式校验在副作用前 + 大小写不敏感。实测 40/58 通过。
+
 ### 自举裁决第四批：tui/views.py 41 红（2026-12-22）
 
 大部分真发现（TUI 防御性缺口）+ 夹具遮蔽修复：

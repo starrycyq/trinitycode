@@ -28,15 +28,24 @@ def _principles_section(spec: StrategySpec, is_python: bool) -> str:
     非 Python 语言只保留通用的审计原则（断言写正确行为/失败即发现），
     测试框架细节以 LangProfile 为准。
     """
+    raw = spec.key_principles or ""  # None → 空串（不 crash）
     if is_python:
-        return f"## 关键原则\n{spec.key_principles}\n"
+        return f"## 关键原则\n{raw}\n"
     import re as _re
 
+    # Python 专属框架词——非 Python 语言全部过滤（pytest/unittest/mock/
+    # fixture/parametrize/asyncio/monkeypatch/import 源模块/import 泛匹配）
+    _PY_FRAMEWORK_WORDS = (
+        r"pytest|unittest|monkeypatch|asyncio|"
+        r"import\s+源模块|fixture|parametrize|mock|\bimport\b"
+    )
+    # 空行（""）保留；纯空白行（"   "）过滤——输出干净
     lines = [
-        line for line in spec.key_principles.split("\n")
-        if not _re.search(r"pytest|monkeypatch|asyncio|import 源模块", line, _re.I)
+        line for line in raw.split("\n")
+        if line == ""  # 空行保留
+        or (line.strip() and not _re.search(_PY_FRAMEWORK_WORDS, line, _re.I))
     ]
-    kept = "\n".join(lines).strip()
+    kept = "\n".join(lines).strip()  # 去首尾空白（中间空行保留）
     if not kept:
         kept = (
             "- 发现缺陷时，断言必须写业务期望的「正确行为」——绝不能断言当前的错误行为\n"
