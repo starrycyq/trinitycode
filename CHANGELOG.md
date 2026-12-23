@@ -4,6 +4,18 @@
 
 ## v3.3.0（未发布）
 
+### 集成测试（手工编写，5 段 + 端到端）
+
+按"段级独立验证 → 串端到端"切法，5 条真实链路（LLM/执行器 mock，其余真实执行）：
+- **扫描段**：真实 scan_file → classify → choose_strategy——验证 FileInfo 字段、外部依赖检测、async 检测、策略判定
+- **生成段**：真实 build_prompt → mock LLM → 真实 validate_test_code_for——验证提示词组装、代码校验、重试机制
+- **执行段**：真实 _merge_codes → mock run_tests——验证合并逻辑、文件写入
+- **DB 段**：真实 ProjectStore（临时 SQLite）→ 真实建表 → 真实 CRUD——验证 JSON 字段解析、禁用记录过滤
+- **配置段**：真实 Settings 加载——验证 .env 读取、config.json 覆盖
+- **端到端**：scan_file → audit_one（mock LLM + mock 执行器 + mock FunctionAnalyzer）→ TestReport——验证全链路跑通
+
+段间边界清晰（LLM/执行器/FunctionAnalyzer mock，其余真实执行）。37 条集成测试，全套 864 全绿。
+
 ### 自举裁决第十四批：tui/views.py + utils/report_generator.py 收尾（2026-12-22）
 
 - **views.py（15 红）**：_load_presets 错误被"暂无预设"覆盖（has_error 标志）、list_presets 返回 None 被当空列表（单列 __error__）；_update_file_info 不可读文件行数显示误导性 0（N/A）+ 返回成功与否供推进判断；on_file_tree 文件信息失败仍推进步骤（不推进）；_update_preset_detail name/desc None 渲染 "None"；on_list_view_selected step 1 无守卫可跳过文件选择（加 current_step guard）；PresetsView.refresh_list 非 sqlite 异常传播（except Exception）+ 循环中途出错半截数据残留（出错时 clear）；selected_id 泄漏 __error__ 哨兵（过滤）

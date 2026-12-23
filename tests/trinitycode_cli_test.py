@@ -28,3 +28,15 @@ def test_show_help_none_input():
     r = runner.invoke(show_help, [""])
     assert r.exit_code == 0
     assert "未知命令" in r.output
+
+# === run ===
+
+
+# === check ===
+
+
+# === report ===
+
+
+# === show_help ===
+
