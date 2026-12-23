@@ -63,6 +63,10 @@ python_functions = ["test_*"]
 asyncio_mode = "auto"
 norecursedirs = ["archived", "scripts", "examples"]
 
+[tool.coverage.run]
+source = ["src/trinitycode"]
+branch = true
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"

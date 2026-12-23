@@ -81,7 +81,7 @@ def choose_strategy(info: FileInfo) -> str:
     if getattr(info, "is_circular", False):
         return "circular"
     if not info.functions and not info.classes:
-        return "skip"
+        return "data"  # 纯数据文件——数据审计
     if info.size > MAX_FILE_SIZE or len(info.functions) > CHUNK_FUNC_THRESHOLD:
         return "chunk"
 

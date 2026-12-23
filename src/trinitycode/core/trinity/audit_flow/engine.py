@@ -219,7 +219,20 @@ async def run_strategy(
     existing_tests = scan_existing_tests(project_root) if is_python else []
 
     # 对象列表与验证参数基座
-    if spec.obj_kind == "class":
+    if spec.obj_kind == "data":
+        # 数据审计——整个文件当一个对象（纯数据无函数/类）
+        file_name = Path(file_path).stem
+        objects = [{
+            "name": file_name,
+            "source": file_code,
+            "docstring": "",
+            "imports": "",
+            "signature": f"# 数据文件: {file_name}.py",
+            "complexity": 0,
+        }]
+        base_source_names = importable_names_from_code(file_code) if is_python else None
+        base_module_imports = extract_imports(file_code) if is_python else None
+    elif spec.obj_kind == "class":
         objects = extract_classes(file_code, info)
         if not objects:
             return TestReport(

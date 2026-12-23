@@ -144,6 +144,24 @@ def _circular_template(module_path: str, name: str) -> str:
     )
 
 
+def _data_template(module_path: str, name: str) -> str:
+    """数据审计模板——验证数据结构完整性/一致性。"""
+    mp = _sanitize_module(module_path)
+    nm = _sanitize_name(name)
+    import_line = f"from {mp} import {nm}" if mp else f"# module_path 为空——请手动 import {nm}"
+    return (
+        "## 模板（Python/pytest 示例）\n"
+        "```python\n"
+        "import pytest\n"
+        f"{import_line}\n\n"
+        f"def test_{nm}_data_integrity():\n"
+        "    # 验证数据结构完整性/一致性\n"
+        f"    assert {nm} is not None  # 数据存在\n"
+        "    # 强断言：验证具体值（如策略表有某键且值为 X）\n"
+        "```\n\n"
+    )
+
+
 # 各策略通用关键原则（发现缺陷断言写正确行为 + 失败即发现）
 _COMMON_PRINCIPLE = (
     "- 发现缺陷时，断言必须写业务期望的「正确行为」——绝不能断言当前的错误行为，\n"
@@ -403,6 +421,52 @@ CIRCULAR_SPEC = StrategySpec(
     per_object_coverage=False,
 )
 
+# 数据审计——纯数据文件（策略表/常量/文本），无函数/类
+# 整个文件当一个对象——验证数据结构完整性、一致性、默认值
+DATA_SPEC = StrategySpec(
+    name="data",
+    obj_kind="data",
+    obj_label="数据结构",
+    unit_label="数据项",
+    opener=(
+        "你是一位极为挑剔的测试审计专家。这个文件是纯数据定义（策略表、常量、配置、文本），"
+        "没有函数/类。请找出数据结构中的缺陷，写暴露缺陷的测试。\n\n"
+    ),
+    concept=(
+        "## 数据审计\n"
+        "纯数据文件的缺陷类型：\n"
+        "- 数据不完整：策略表缺键、枚举缺值、常量未定义\n"
+        "- 数据不一致：同一概念在不同地方定义不同（如两处 target_coverage 不一致）\n"
+        "- 数据类型错误：数值写成字符串、布尔写成整数、None 未处理\n"
+        "- 数据顺序依赖：dict 迭代顺序影响行为（Python 3.7+ 保证插入序，但跨版本可能变）\n"
+        "- 默认值陷阱：常量为 0/空串/None 时调用方可能误判（falsy 歧义）\n\n"
+        "审计方法：\n"
+        "1. 读整个文件源码——识别所有数据结构（dict/常量/枚举/文本）\n"
+        "2. 检查完整性：每个策略/配置项是否有必需字段\n"
+        "3. 检查一致性：同一概念多处定义是否一致\n"
+        "4. 检查类型：值类型是否符合预期（数值 vs 字符串）\n"
+        "5. 为每个发现写测试——验证数据结构正确（断言具体值，不是检查存在）\n\n"
+    ),
+    key_principles=(
+        "- 断言验证数据结构：策略表有某键且值为 X（具体值），不是检查键存在\n"
+        "- 数据不一致是 bug：两处定义同一概念不同值 → 断言一致值\n"
+        "- 默认值陷阱：0/空串/None 的 falsy 歧义 → 断言明确类型\n"
+        + _COMMON_PRINCIPLE
+        + "- 测试必须离线可重复，禁止真实网络请求\n"
+    ),
+    gen_requirements=(
+        "1. 使用 pytest 框架\n"
+        "2. 测试函数命名: test_{name}_<scenario>\n"
+        "3. 导入被测数据: from {module_path} import {name}\n"
+        "4. 每个测试前用注释说明针对什么缺陷或边界\n"
+        "5. 直接输出 Python 测试代码，不要 markdown 围栏，不要解释"
+    ),
+    template=_data_template,
+    source_title="## 文件源码",
+    show_global_state=False,
+    async_aware=False,
+)
+
 # 大函数量文件（>3 个函数）——策略上和 unit 一致，只是不做 AST 函数分析
 MODULE_SPEC = replace(
     UNIT_SPEC,
@@ -413,7 +477,10 @@ MODULE_SPEC = replace(
 )
 
 ALL_SPECS: dict[str, StrategySpec] = {
-    s.name: s for s in (UNIT_SPEC, MODULE_SPEC, CLASS_SPEC, MOCK_SPEC, ASYNC_SPEC, CIRCULAR_SPEC)
+    s.name: s for s in (
+        UNIT_SPEC, MODULE_SPEC, CLASS_SPEC, MOCK_SPEC, ASYNC_SPEC,
+        CIRCULAR_SPEC, DATA_SPEC,
+    )
 }
 
 

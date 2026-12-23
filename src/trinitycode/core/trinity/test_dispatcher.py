@@ -798,7 +798,7 @@ def classify(info: FileInfo) -> str:
     if getattr(info, "is_circular", False):
         return "circular"  # 循环导入：覆盖率分析器找不到模块
     if not info.functions and not info.classes:
-        return "skip"  # 无可测内容
+        return "data"  # 纯数据文件（策略表/常量/文本）——数据审计
     if info.size > MAX_FILE_SIZE:
         return "chunk"  # 大文件分块
     if not info.functions and info.classes:
