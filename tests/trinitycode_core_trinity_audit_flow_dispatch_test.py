@@ -1,3 +1,73 @@
+# === pick_execution_tier ===
+import pytest
+from unittest.mock import MagicMock
+from trinitycode.core.trinity.audit_flow.dispatch import pick_execution_tier
+from trinitycode.core.trinity.test_dispatcher import FileInfo
+
+
+def _make_info(complexities):
+    info = FileInfo(path="test.py")
+    info.functions = [{"complexity": c} for c in complexities]
+    return info
+
+
+# Bug 1: 当 info.functions 为空时，intensity 被静默忽略——用户显式 floor 不生效
+def test_pick_execution_tier_intensity_ignored_when_no_functions():
+    # 正常：无函数且显式 intensity 应仍生效（floor）
+    info = FileInfo(path="test.py")
+    info.functions = []
+    assert pick_execution_tier(info, intensity="standard") == "standard"
+    assert pick_execution_tier(info, intensity="deep") == "deep"
+    assert pick_execution_tier(info, intensity="coverage") == "coverage"
+
+    # 边界：无函数且 intensity=None 应纯复杂度分档（quick）
+    assert pick_execution_tier(info) == "quick"
+
+    # 异常：无函数但 intensity 为无效值——当前静默忽略，期望应抛错
+    with pytest.raises(ValueError):
+        pick_execution_tier(info, intensity="bogus")
+
+
+# Bug 2: 无效 intensity 被静默忽略，未做校验
+def test_pick_execution_tier_invalid_intensity_rejected():
+    # 正常：合法 intensity 生效
+    info = _make_info([10])
+    assert pick_execution_tier(info, intensity="standard") == "standard"
+    assert pick_execution_tier(info, intensity="deep") == "deep"
+    assert pick_execution_tier(info, intensity="coverage") == "coverage"
+
+    # 边界：intensity=None 纯复杂度
+    assert pick_execution_tier(info) == "standard"
+
+    # 异常：非法 intensity 应抛 ValueError 而非静默忽略
+    with pytest.raises(ValueError):
+        pick_execution_tier(info, intensity="bogus")
+    with pytest.raises(ValueError):
+        pick_execution_tier(info, intensity="QUICK")
+
+
+# Bug 3: 复杂度边界阈值与文档一致，但 max_cx=0 时 flooring 仍应生效（已由 Bug 1 覆盖）
+def test_pick_execution_tier_thresholds_match_docstring():
+    # coverage: max_cx > 25
+    assert pick_execution_tier(_make_info([26])) == "coverage"
+    # deep: max_cx > 15
+    assert pick_execution_tier(_make_info([16])) == "deep"
+    # standard: max_cx >= 8
+    assert pick_execution_tier(_make_info([8])) == "standard"
+    # quick: max_cx < 8
+    assert pick_execution_tier(_make_info([7])) == "quick"
+
+    # 边界：恰好等于阈值不升级
+    assert pick_execution_tier(_make_info([25])) == "deep"
+    assert pick_execution_tier(_make_info([15])) == "standard"
+    assert pick_execution_tier(_make_info([7])) == "quick"
+
+    # 边界： flooring 不降档
+    assert pick_execution_tier(_make_info([5]), intensity="coverage") == "coverage"
+    assert pick_execution_tier(_make_info([20]), intensity="coverage") == "coverage"
+    assert pick_execution_tier(_make_info([20]), intensity="deep") == "deep"
+    assert pick_execution_tier(_make_info([20]), intensity="standard") == "deep"  # floor 不降档
+
 # === prefilter_low_risk ===
 import pytest
 import asyncio

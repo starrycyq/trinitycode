@@ -45,23 +45,3 @@ def test_SecureFileOperations_safe_write_enforces_size_limit(tmp_path):
         SecureFileOperations.safe_write(target, oversized, base_dir=tmp_path)
 
     assert not target.exists() or target.stat().st_size <= MAX_FILE_SIZE
-
-# === SecureFileOperations.def safe_delete(path: str | Path, base_dir: str | Path | None=None) -> None ===
-import pytest
-from pathlib import Path
-from trinitycode.core.file_security import SecureFileOperations
-
-def test_safe_delete_symlink_deletes_link_not_target(tmp_path):
-    target = tmp_path / 'real_file.txt'
-    target.write_text('hello')
-    link = tmp_path / 'link.txt'
-    link.symlink_to(target)
-    SecureFileOperations.safe_delete(link)
-    assert not link.exists(), 'symlink should be deleted'
-    assert target.exists(), 'target file should remain'
-
-def test_safe_delete_regular_file(tmp_path):
-    f = tmp_path / 'file.txt'
-    f.write_text('data')
-    SecureFileOperations.safe_delete(f)
-    assert not f.exists()

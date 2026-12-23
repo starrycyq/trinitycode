@@ -74,58 +74,114 @@ def test_ConfigWizard_save_config_accepts_wizard_config_shape(tmp_path, monkeypa
     assert "TRINITYCODE_API_KEY=sk-secret" in env_text
     assert "TRINITYCODE_TARGET_COVERAGE=85.0" in env_text
 
-# === ConfigWizard.def _select_api_config(self) -> dict[str, str] ===
+# === ConfigWizard.def __init__(self, config_dir: Path | None=None) -> None ===
+import pytest
+from pathlib import Path
+from trinitycode.config.wizard import ConfigWizard
+
+
+def test_configwizard_def___init___self__config_dir__path___none_none_____none_rejects_non_path_input():
+    # Defect: config_dir typed as Path|None but no runtime validation; string stored as-is, violates Path invariant
+    obj = ConfigWizard(config_dir="/some/path")
+    assert isinstance(obj.config_dir, Path)
+
+
+def test_configwizard_def___init___self__config_dir__path___none_none_____none_empty_path_becomes_cwd():
+    # Defect: empty Path() falls back to cwd/.trinitycode silently, losing caller intent
+    obj = ConfigWizard(config_dir=Path())
+    assert obj.config_dir == Path.cwd() / ".trinitycode"
+
+
+def test_configwizard_def___init___self__config_dir__path___none_none_____none_explicit_dir_preserved():
+    # Invariant: explicit config_dir must be preserved exactly, not coerced to cwd fallback
+    custom = Path("/tmp/my_trinitycode")
+    obj = ConfigWizard(config_dir=custom)
+    assert obj.config_dir == custom
+    assert obj.config_file == custom / "config.json"
+    assert obj.env_file == custom / ".env"
+
+# === ConfigWizard.def _select_use_case(self) -> str ===
 import pytest
 from unittest.mock import patch
 from trinitycode.config.wizard import ConfigWizard
 
 
-def test_select_api_config_accepts_uppercase_http_scheme():
-    # Defect: URL scheme validation is case-sensitive; RFC 3986 says schemes are case-insensitive
+def test_select_use_case_valid_choices_map_correctly():
+    # choice→return 映射必须正确；若映射错则此测试暴露
     obj = ConfigWizard()
-    with patch("builtins.input", side_effect=["HTTP://example.com", "sk-xxx", "gpt-4"]):
-        result = obj._select_api_config()
-    assert result == {"api_url": "HTTP://example.com", "api_key": "sk-xxx", "model": "gpt-4"}
+    with patch("builtins.input", side_effect=["1", "2", "3", "4"]):
+        assert obj._select_use_case() == "quick"
+        assert obj._select_use_case() == "comprehensive"
+        assert obj._select_use_case() == "high-coverage"
+        assert obj._select_use_case() == "debug"
 
 
-def test_select_api_config_eof_on_first_input_returns_all_empty():
-    # Contract: EOF on first input should gracefully return all-empty dict
+def test_select_use_case_invalid_input_rejected():
+    # 非法输入必须循环重试，不能静默返回；若 else 分支缺失则此测试暴露
+    obj = ConfigWizard()
+    with patch("builtins.input", side_effect=["abc", "2"]):
+        assert obj._select_use_case() == "comprehensive"
+
+
+def test_select_use_case_eof_returns_quick_default():
+    # EOFError 应返回默认 "quick"；若默认值被篡改则此测试暴露
     obj = ConfigWizard()
     with patch("builtins.input", side_effect=EOFError):
-        result = obj._select_api_config()
-    assert result == {"api_url": "", "api_key": "", "model": ""}
+        assert obj._select_use_case() == "quick"
+
+# === ConfigWizard.def _select_output_format(self) -> str ===
+import pytest
+from unittest.mock import patch
+from trinitycode.config.wizard import ConfigWizard
 
 
-def test_select_api_config_valid_full_input():
-    # Sanity: valid input returns correct dict
+def test_configwizard_select_output_format_valid_choice_1_returns_html():
+    # 不变量：合法输入 "1" 应映射到 "html"
     obj = ConfigWizard()
-    with patch("builtins.input", side_effect=["https://api.example.com/v1", "sk-xxx", "gpt-4"]):
-        result = obj._select_api_config()
-    assert result == {"api_url": "https://api.example.com/v1", "api_key": "sk-xxx", "model": "gpt-4"}
+    with patch("builtins.input", side_effect=["1"]):
+        result = obj._select_output_format()
+    assert result == "html"
+
+
+def test_configwizard_select_output_format_invalid_then_valid_loops_until_valid():
+    # 不变量：非法输入 "0" 不应直接返回，应继续循环直到合法输入 "2"
+    obj = ConfigWizard()
+    with patch("builtins.input", side_effect=["0", "2"]):
+        result = obj._select_output_format()
+    assert result == "json"
+
+
+def test_configwizard_select_output_format_eof_returns_html_default():
+    # 不变量：EOFError 应回退默认 "html"（str 契约）
+    obj = ConfigWizard()
+    with patch("builtins.input", side_effect=EOFError):
+        result = obj._select_output_format()
+    assert result == "html"
 
 # === ConfigWizard.def _show_next_steps(self, config: dict[str, Any] | None=None) -> None ===
-import io
-import contextlib
 import pytest
 from trinitycode.config.wizard import ConfigWizard
 
 
-def test_configwizard_def__show_next_steps_self__config__dict_str__any____none_none_____none_json_format_missing_guidance():
-    # 缺陷：output_format=="json" 时 elif 链静默跳过，未打印"查看 JSON 报告"引导
+def test_ConfigWizard_def__show_next_steps_self__config__dict_str__Any____None_None_____None_json_format_missing_branch(capsys):
+    # 缺陷: output_format=="json" 时 elif 链跳过，未打印 JSON 报告查看引导
     obj = ConfigWizard()
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        obj._show_next_steps({"use_case": "quick", "output_format": "json"})
-    text = buf.getvalue()
-    assert "查看 JSON 报告" in text
+    obj._show_next_steps({"use_case": "quick", "output_format": "json"})
+    out = capsys.readouterr().out
+    assert "JSON 报告" in out
 
 
-def test_configwizard_def__show_next_steps_self__config__dict_str__any____none_none_____none_full_happy_path():
-    # 正常路径：high-coverage + html 应同时显示特殊引导与格式引导
+def test_ConfigWizard_def__show_next_steps_self__config__dict_str__Any____None_None_____None_preset_hardcoded_quick(capsys):
+    # 缺陷: "使用预设" 段硬编码 --preset quick，与实际 use_case 不匹配
     obj = ConfigWizard()
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        obj._show_next_steps({"use_case": "high-coverage", "output_format": "html"})
-    text = buf.getvalue()
-    assert "高覆盖模式" in text
-    assert "查看 HTML 报告" in text
+    obj._show_next_steps({"use_case": "high-coverage", "output_format": "html"})
+    out = capsys.readouterr().out
+    assert "--preset high-coverage" in out
+
+
+def test_ConfigWizard_def__show_next_steps_self__config__dict_str__Any____None_None_____None_none_config_no_crash(capsys):
+    # 边界: config=None 时 (config or {}) 兜底，不应抛异常
+    obj = ConfigWizard()
+    obj._show_next_steps(None)
+    out = capsys.readouterr().out
+    assert "配置完成" in out

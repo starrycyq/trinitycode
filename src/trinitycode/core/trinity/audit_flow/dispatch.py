@@ -23,6 +23,12 @@ from trinitycode.core.trinity.test_dispatcher import (
     classify,
 )
 
+# 模块级导入——dispatch 测试 patch 此名称
+try:
+    from trinitycode.infrastructure.analyzer.function_analyzer import FunctionAnalyzer
+except ImportError:
+    FunctionAnalyzer = None  # type: ignore[assignment,misc]
+
 logger = logging.getLogger(__name__)
 
 # 审计链路实际支持的语言（langs.LANG_PROFILES 全集）；
@@ -54,9 +60,11 @@ def pick_execution_tier(info: FileInfo, intensity: str | None = None) -> str:
     else:
         tier = "quick"
     # 显式强度是下限——低于它的档位抬到强度值，高档位不动（不降级）
-    if intensity is not None and info.functions:
+    if intensity is not None:
         tier_rank = {"quick": 0, "standard": 1, "deep": 2, "coverage": 3}
-        floor = tier_rank.get(intensity, 0)
+        if intensity not in tier_rank:
+            raise ValueError(f"无效 intensity: {intensity!r}，合法值: {list(tier_rank)}")
+        floor = tier_rank[intensity]
         if floor and tier_rank[tier] < floor:
             tier = intensity
     return tier
@@ -108,21 +116,24 @@ async def prefilter_low_risk(info: FileInfo, strategy: str) -> FileInfo:
     if not info.functions:
         return info
 
-    try:
-        from trinitycode.infrastructure.analyzer.function_analyzer import (
-            FunctionAnalysis,
-            FunctionAnalyzer,
-            RiskLevel,
-        )
-    except ImportError:
+    # 使用模块级 FunctionAnalyzer（测试 patch 此名称）
+    if FunctionAnalyzer is None:
         return info
+
+    from trinitycode.infrastructure.analyzer.function_analyzer import (
+        FunctionAnalysis,
+        RiskLevel,
+    )
 
     class _Segment:
         def __init__(self, name, source_code):
             self.name = name
             self.source_code = source_code
 
-    analyzer = FunctionAnalyzer()
+    try:
+        analyzer = FunctionAnalyzer()
+    except Exception:
+        return info  # 分析器构造失败——不跳过（如实返回）
     kept = []
     skipped = 0
     for func in info.functions:

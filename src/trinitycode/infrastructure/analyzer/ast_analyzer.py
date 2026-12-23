@@ -232,6 +232,9 @@ class ASTAnalyzer:
         segments = []
 
         for file_path in changed_files:
+            # 私有文件（_ 前缀）与 analyze_source 一致——跳过
+            if file_path.name.startswith("_"):
+                continue
             try:
                 segments.extend(await self._analyze_file(file_path))
             except Exception as e:
@@ -249,6 +252,15 @@ class ASTAnalyzer:
                     data={
                         "file_path": str(segment.file),
                         "function_name": segment.name,
+                        "class_name": segment.class_name,
+                        "is_method": segment.is_method,
+                        "is_property": segment.is_property,
+                        "is_staticmethod": segment.is_staticmethod,
+                        "is_classmethod": segment.is_classmethod,
+                        "cyclomatic_complexity": segment.cyclomatic_complexity,
+                        "cognitive_complexity": segment.cognitive_complexity,
+                        "start_line": segment.start_line,
+                        "end_line": segment.end_line,
                     },
                     function_name=segment.name,
                 )
@@ -383,6 +395,10 @@ class CoverageAnalyzer:
         """Normalize path for matching——as_posix（只转换平台分隔符）。"""
         if path is None:
             raise TypeError("path 不能为 None")
+        # 根目录 / 当前目录——原样保留（不归一成空串）
+        posix = path.as_posix()
+        if posix in ("/", ".", ""):
+            return posix or "/"
         # 解析 ..——同一文件归一到同一字符串
         parts = path.as_posix().split("/")
         stack = []

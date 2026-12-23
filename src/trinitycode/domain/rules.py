@@ -243,13 +243,15 @@ class ComplexityCalculator:
             return 0.0
 
         lines = source_code.split("\n")
-        total_lines = len([line for line in lines if line.strip()])
+        # 分母 = 代码行（非注释非空行）——纯注释返回 0.0（无代码可比）
+        code_lines = len([line for line in lines
+                          if line.strip() and not line.strip().startswith("#")])
         comment_lines = len([line for line in lines if line.strip().startswith("#")])
 
-        if total_lines == 0:
+        if code_lines == 0:
             return 0.0
 
-        return comment_lines / total_lines
+        return comment_lines / code_lines
 
     @staticmethod
     def calculate_parameter_count(node: ast.AST) -> int:
@@ -261,15 +263,18 @@ class ComplexityCalculator:
         Returns:
             Number of parameters
         """
+        param_count = 0
         for child in ast.walk(node):
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-                param_count = len(child.args.args)
+                a = child.args
+                param_count += (
+                    len(a.posonlyargs) + len(a.args) + len(a.kwonlyargs)
+                    + (1 if a.vararg else 0) + (1 if a.kwarg else 0)
+                )
                 # Don't count 'self' parameter for methods
-                if child.args.args and child.args.args[0].arg == "self":
+                if a.args and a.args[0].arg == "self":
                     param_count -= 1
-                return param_count
-
-        return 0
+        return param_count
 
     @staticmethod
     def analyze_control_flow(node: ast.AST) -> float:
@@ -288,8 +293,7 @@ class ComplexityCalculator:
                 control_flow_count += 1
             elif isinstance(child, ast.BoolOp):
                 control_flow_count += len(child.values) - 1
-            elif isinstance(child, ast.Try):
-                control_flow_count += len(child.handlers)
+            # ast.Try 不另计——handlers 已被 ExceptHandler 计入（避免双计）
 
         return float(control_flow_count)
 

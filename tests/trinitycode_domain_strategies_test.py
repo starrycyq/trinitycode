@@ -1,70 +1,75 @@
-# === StrategySelector.def __init__(self, runtime_service=None) -> None ===
-import pytest
-from unittest.mock import AsyncMock
-from trinitycode.domain.strategies import StrategySelector
-
-def test_strategyselector_def___init___self__runtime_service_none_____none_default():
-    obj = StrategySelector()
-    assert obj.runtime_service is None
-
-def test_strategyselector_def___init___self__runtime_service_none_____none_custom():
-    mock_svc = AsyncMock()
-    obj = StrategySelector(runtime_service=mock_svc)
-    assert obj.runtime_service is mock_svc
-
 # === StrategySelector.def _is_simple_accessor(self, func_name: str, source_code: str) -> bool ===
+import sys
+
 import pytest
 from trinitycode.domain.strategies import StrategySelector
 
 
-def test_strategyselector_def__is_simple_accessor_checks_all_functions():
-    # 缺陷：_is_simple_accessor 只遍历 funcs[0]，多函数时第二个访问器被漏检
+def test_strategyselector_def__is_simple_accessor_self__func_name__str__source_code__str_____bool_rejects_comparison_in_return():
+    # Docstring: "含比较算子包装的 '=' 即非简单"——return with == must be rejected
     obj = StrategySelector()
-    src = """
-def helper():
-    if x:
-        return 1
-    return 2
-
-def get_name(self):
-    return self._name
-"""
-    assert obj._is_simple_accessor("get_name", src) is True
+    source = "def get_match(self) -> bool:\n    return self._val == 1\n"
+    assert obj._is_simple_accessor("get_match", source) is False
 
 
-def test_strategyselector_def__is_simple_accessor_first_non_accessor_false_positive():
-    # 缺陷：只检查第一个函数，第一个虽简单却非访问器时错误返回 True
+def test_strategyselector_def__is_simple_accessor_self__func_name__str__source_code__str_____bool_accepts_plain_return():
+    # Basic case: plain return of attribute access
     obj = StrategySelector()
-    src = """
-def helper():
-    return 1
+    source = "def get_value(self) -> int:\n    return self._val\n"
+    assert obj._is_simple_accessor("get_value", source) is True
 
-def complex_func():
-    if x:
-        return 1
-    return 2
-"""
-    assert obj._is_simple_accessor("complex_func", src) is False
+
+def test_strategyselector_def__is_simple_accessor_self__func_name__str__source_code__str_____bool_rejects_control_flow():
+    # Control flow (if) makes it non-simple
+    obj = StrategySelector()
+    source = "def get_value(self) -> int:\n    if self._val > 0:\n        return self._val\n    return 0\n"
+    assert obj._is_simple_accessor("get_value", source) is False
 
 # === StrategySelector.def _has_side_effects(self, source_code: str) -> bool ===
 import pytest
 from trinitycode.domain.strategies import StrategySelector
 
-def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_detects_del_as_side_effect():
-    # 缺陷：正则缺少 del 关键字，del obj 是明显副作用（删除对象）
+def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_detects_del_call():
+    # Defect: \bdel\s requires whitespace after 'del', so del(x) is missed
     obj = StrategySelector()
-    assert obj._has_side_effects("del obj") is True
+    assert obj._has_side_effects("del(x)") is True
 
-def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_detects_requests_dot():
-    # 基本功能：requests.xxx 应被检测为副作用
+def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_detects_save_file_call():
+    # Defect: expects ( immediately after keyword, so save_file(x) is missed
     obj = StrategySelector()
-    assert obj._has_side_effects("requests.get('http://example.com')") is True
+    assert obj._has_side_effects("save_file('out.txt')") is True
 
-def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_handles_none_and_empty():
-    # 空值容错：None 和空字符串应返回 False
+def test_strategyselector_def__has_side_effects_self__source_code__str_____bool_pure_function_not_flagged():
+    # Normal: pure function with no side effects should return False
     obj = StrategySelector()
-    assert obj._has_side_effects(None) is False
-    assert obj._has_side_effects("") is False
+    assert obj._has_side_effects("def foo(x):\n    return x + 1") is False
+
+# === StrategySelector.def _has_exception_handling(self, source_code: str) -> bool ===
+import pytest
+from trinitycode.domain.strategies import StrategySelector
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="except* 语法 Python 3.11+ 才可解析"
+)
+def test_strategyselector_def__has_exception_handling_self__source_code__str_____bool_detects_except_star():
+    # Defect: _has_exception_handling 只检查 ast.Try，不检查 ast.TryStar（Python 3.11+ except*），导致 except* 代码漏判
+    selector = StrategySelector()
+    source = "try:\n    pass\nexcept* Exception as e:\n    pass"
+    result = selector._has_exception_handling(source)
+    assert result is True
+
+def test_strategyselector_def__has_exception_handling_self__source_code__str_____bool_detects_regular_except():
+    # Baseline: regular except 已被正确检测
+    selector = StrategySelector()
+    source = "try:\n    pass\nexcept Exception:\n    pass"
+    result = selector._has_exception_handling(source)
+    assert result is True
+
+def test_strategyselector_def__has_exception_handling_self__source_code__str_____bool_handles_none_input():
+    # Edge: None 输入应返回 False
+    selector = StrategySelector()
+    result = selector._has_exception_handling(None)
+    assert result is False
 
 # === StrategyAnalyzer ===
 import asyncio

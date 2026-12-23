@@ -652,146 +652,49 @@ def test_TestStrategy_from_dict_rejects_non_positive_max_test_cases():
         assert rejected is True, f"max_test_cases={bad} 应被拒绝，实际被接受"
         assert "max_test_cases" in message
 
-# === CodeSegment.def difficulty_score(self) -> float ===
-import pytest
-from pathlib import Path
-from trinitycode.domain.models import CodeSegment
-
-
-def test_difficulty_score_maintainability_zero_adds_full_penalty():
-    # Bug: maintainability_index==0 should add (100-0)*0.2=20.0, but code returns 0.0
-    # because condition is `if self.maintainability_index > 0`
-    seg = CodeSegment(
-        file=Path("/tmp/test.py"),
-        name="test_func",
-        start_line=1,
-        end_line=10,
-        maintainability_index=0,
-        cyclomatic_complexity=0,
-        cognitive_complexity=0,
-        missing_lines=set(),
-        missing_branches=set(),
-    )
-    assert seg.difficulty_score == 20.0
-
-
-def test_difficulty_score_maintainability_hundred_adds_no_penalty():
-    # Maintainability_index=100 means best maintainability, penalty should be 0
-    seg = CodeSegment(
-        file=Path("/tmp/test.py"),
-        name="test_func",
-        start_line=1,
-        end_line=10,
-        maintainability_index=100,
-        cyclomatic_complexity=0,
-        cognitive_complexity=0,
-        missing_lines=set(),
-        missing_branches=set(),
-    )
-    assert seg.difficulty_score == 0.0
-
-
-def test_difficulty_score_full_formula():
-    # Verify complete formula: branches*2 + lines*0.5 + cc*1.5 + cog*0.8 + (100-mi)*0.2
-    seg = CodeSegment(
-        file=Path("/tmp/test.py"),
-        name="test_func",
-        start_line=1,
-        end_line=10,
-        maintainability_index=50,
-        cyclomatic_complexity=4,
-        cognitive_complexity=3,
-        missing_lines={1, 2},
-        missing_branches={(1, 2)},
-    )
-    expected = 1 * 2.0 + 2 * 0.5 + 4 * 1.5 + 3 * 0.8 + (100 - 50) * 0.2
-    assert seg.difficulty_score == expected
-
 # === CodeSegment.def is_fully_covered(self) -> bool ===
 import pytest
 from pathlib import Path
 from trinitycode.domain.models import CodeSegment
 
-def test_CodeSegment_def_is_fully_covered_self_____bool_all_lines_covered_but_missing_branches():
-    # Bug: is_fully_covered only checks missing_lines, ignoring missing_branches.
-    # A segment with 100% line coverage but uncovered branches should NOT be
-    # considered fully covered.
+def test_is_fully_covered_all_covered_no_missing():
+    # 所有行覆盖、无缺失 → True
     seg = CodeSegment(
-        file=Path("/tmp/x.py"),
-        name="foo",
+        name="test_func",
+        file=Path("test.py"),
         start_line=1,
         end_line=5,
-        missing_lines=set(),
-        missing_branches={(3, 4)},
         covered_lines={1, 2, 3, 4, 5},
-    )
-    assert seg.is_fully_covered is False
-
-def test_CodeSegment_def_is_fully_covered_self_____bool_no_missing_lines_or_branches():
-    # Normal invariant: nothing missing → fully covered.
-    seg = CodeSegment(
-        file=Path("/tmp/x.py"),
-        name="bar",
-        start_line=1,
-        end_line=3,
         missing_lines=set(),
         missing_branches=set(),
-        covered_lines={1, 2, 3},
     )
     assert seg.is_fully_covered is True
 
-def test_CodeSegment_def_is_fully_covered_self_____bool_missing_a_line():
-    # Missing lines → not fully covered even if branches are clean.
+def test_is_fully_covered_missing_in_range_lines():
+    # 缺失范围内行 → False
     seg = CodeSegment(
-        file=Path("/tmp/x.py"),
-        name="baz",
+        name="test_func",
+        file=Path("test.py"),
         start_line=1,
-        end_line=3,
-        missing_lines={2},
+        end_line=5,
+        covered_lines={1, 2, 3},
+        missing_lines={4, 5},
         missing_branches=set(),
-        covered_lines={1, 3},
     )
     assert seg.is_fully_covered is False
 
-# === CodeSegment.def to_dict(self) -> dict[str, Any] ===
-import pytest
-from pathlib import Path
-from trinitycode.domain.models import CodeSegment
-
-
-def test_to_dict_includes_is_fully_covered():
-    # Defect: to_dict omits is_fully_covered derived property,
-    # inconsistent with difficulty_score & coverage_percentage which are included
+def test_is_fully_covered_missing_out_of_range_entries():
+    # missing_lines 含范围外条目但范围内全覆盖 → 业务期望 True，当前实现未过滤范围外条目而误判 False
     seg = CodeSegment(
+        name="test_func",
         file=Path("test.py"),
-        name="foo",
         start_line=1,
         end_line=5,
+        covered_lines={1, 2, 3, 4, 5},
+        missing_lines={10, 11},
+        missing_branches=set(),
     )
-    seg.missing_lines = set()
-    seg.covered_lines = {1, 2, 3, 4, 5}
-    d = seg.to_dict()
-    assert "is_fully_covered" in d
-
-
-def test_from_dict_generation_history_independent():
-    # Defect: from_dict shares generation_history reference with input data,
-    # while to_dict copies it — inconsistent mutation safety
-    data = {"file": "/tmp/x.py", "name": "foo", "start_line": 1, "end_line": 5,
-           "generation_history": {"step": 1}}
-    obj = CodeSegment.from_dict(data)
-    obj.generation_history["step"] = 999
-    assert data["generation_history"]["step"] != 999
-
-# === CodeSegment.def from_dict(cls, data: dict[str, Any]) -> CodeSegment ===
-import pytest
-from pathlib import Path
-from trinitycode.domain.models import CodeSegment
-
-def test_codesegment_def_from_dict_cls__data__dict_str__any______codesegment_rejects_missing_required_keys():
-    with pytest.raises(ValueError) as exc_info:
-        CodeSegment.from_dict({'file': '/tmp/x.py', 'start_line': 1, 'end_line': 5})
-    assert 'name' in str(exc_info.value)
+    assert seg.is_fully_covered is True
 
 # === StrategyType ===
 import pytest

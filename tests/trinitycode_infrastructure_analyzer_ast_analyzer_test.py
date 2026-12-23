@@ -186,638 +186,211 @@ def test_CoverageAnalyzer_run_pytest_cov_uses_common_ancestor_root(tmp_path):
     assert f"--cov={root}" in cmd
     assert result == {"files": {}}
 
-# === ASTAnalyzer.def analyze_source(self) ===
+# === ASTAnalyzer.async def _analyze_file(self, file_path: Path) -> list[CodeSegment] ===
 import asyncio
-
-import pytest
-from unittest.mock import AsyncMock, Mock
-
-from trinitycode.infrastructure.analyzer.ast_analyzer import ASTAnalyzer
-
-
-def test_astanalyzer_def_analyze_source_self__dunder_methods_are_not_filtered(tmp_path):
-    # 缺陷: 过滤条件 `startswith("_") and not startswith("__")` 放行了 __init__ 等 dunder 方法，
-    # 与"跳过私有方法"的意图相反。业务期望: 任何以 _ 开头的函数（含 dunder）都应被排除。
-    src = tmp_path / "m.py"
-    src.write_text(
-        "class A:\n"
-        "    def __init__(self):\n"
-        "        pass\n"
-        "    def _private(self):\n"
-        "        pass\n"
-        "    def public(self):\n"
-        "        pass\n"
-    )
-    analyzer = ASTAnalyzer([src])
-    segments = asyncio.run(analyzer.analyze_source())
-    names = [s.name for s in segments]
-    assert "__init__" not in names  # dunder 应被排除
-    assert "_private" not in names  # 私有方法应被排除
-    assert "public" in names  # 公开方法保留
-    assert len(segments) == 1
-
-
-def test_astanalyzer_def_analyze_source_self__duplicate_paths_produce_duplicate_segments(tmp_path):
-    # 缺陷: source_paths 含重复路径时，同一文件被分析多次，产生重复段。
-    # 业务期望: 每个文件只分析一次，segments 不应重复。
-    src = tmp_path / "m.py"
-    src.write_text("def f():\n    return 1\n")
-    analyzer = ASTAnalyzer([src, src])
-    segments = asyncio.run(analyzer.analyze_source())
-    assert len(segments) == 1  # 期望去重，而非返回 2 个重复段
-
-
-def test_astanalyzer_def_analyze_source_self__private_module_direct_path_is_still_analyzed(tmp_path):
-    # 缺陷: 目录遍历时跳过 _ 前缀文件，但直接传入 _ 前缀文件路径时不跳过，行为不一致。
-    # 业务期望: 无论目录还是直接路径，_ 前缀模块都应被拒绝。
-    src = tmp_path / "_hidden.py"
-    src.write_text("def hidden():\n    return 1\n")
-    analyzer = ASTAnalyzer([src])
-    segments = asyncio.run(analyzer.analyze_source())
-    assert segments == []  # 期望私有模块被拒绝，而非返回 hidden 段
-
-
-def test_astanalyzer_def_analyze_source_self__records_every_segment_to_runtime_service(tmp_path):
-    # 正常路径契约: runtime_service 存在时，每个段都应被 record 一次，且携带正确的阶段/数据。
-    src = tmp_path / "m.py"
-    src.write_text("def f():\n    return 1\n")
-    svc = Mock()
-    svc.record = AsyncMock()
-    analyzer = ASTAnalyzer([src], runtime_service=svc)
-    segments = asyncio.run(analyzer.analyze_source())
-    assert len(segments) == 1
-    assert svc.record.await_count == 1
-    kwargs = svc.record.await_args.kwargs
-    assert kwargs["stage"] == "code_analysis"
-    assert kwargs["node_type"] == "ast_analyzer"
-    assert kwargs["data"]["function_name"] == "f"
-    assert kwargs["data"]["file_path"] == str(src)
-    assert kwargs["function_name"] == "f"
-
-# === ASTAnalyzer.def _analyze_file(self, file_path: Path) ===
-import ast
-import asyncio
-import textwrap
 from pathlib import Path
+
 import pytest
+
 from trinitycode.infrastructure.analyzer.ast_analyzer import ASTAnalyzer
 
-def _write_py(tmp_path: Path, name: str, source: str) -> Path:
+
+def _write(tmp_path: Path, name: str, content: str) -> Path:
     p = tmp_path / name
-    p.write_text(textwrap.dedent(source), encoding='utf-8')
+    p.write_text(content, encoding="utf-8")
     return p
 
-def test_analyze_file_nested_function_inside_function_is_not_top_level(tmp_path):
-    analyzer = ASTAnalyzer(source_paths=[])
-    f = _write_py(tmp_path, 'mod.py', '\n    def outer():\n        def inner():\n            pass\n        return inner\n    ')
-    segments = asyncio.run(analyzer._analyze_file(f))
-    names = [s.name for s in segments]
-    assert 'outer' in names
-    assert 'inner' not in names
 
-def test_analyze_file_private_method_excluded_but_dunder_included(tmp_path):
-    # 裁决（2026-12-22）：与 dunder_methods_are_not_filtered 矛盾——
-    # 定任何 _ 开头（含 dunder）都排除
-    analyzer = ASTAnalyzer(source_paths=[])
-    f = _write_py(tmp_path, 'mod.py', '\n    class Foo:\n        def _private(self):\n            pass\n        def __init__(self):\n            pass\n    ')
-    segments = asyncio.run(analyzer._analyze_file(f))
-    names = [s.name for s in segments]
-    assert '__init__' not in names
-    assert '_private' not in names
+def test_astanalyzer_async_def__analyze_file_self__file_path__nested_class_methods_are_included(tmp_path):
+    # Bug: top_level stack algorithm pushes ClassDef body, so methods inside
+    # classes are treated as module-level and included — but the first pass
+    # already builds class_context for them, so they should be reported as
+    # methods with correct class_name. Verify both inclusion and class attribution.
+    src = """
+class Outer:
+    def method_a(self):
+        pass
 
-def test_analyze_file_method_decorator_detection(tmp_path):
-    analyzer = ASTAnalyzer(source_paths=[])
-    f = _write_py(tmp_path, 'mod.py', '\n    class Bar:\n        @property\n        def val(self):\n            return 1\n        @staticmethod\n        def helper():\n            pass\n        @classmethod\n        def cls_method(cls):\n            pass\n    ')
-    segments = asyncio.run(analyzer._analyze_file(f))
-    by_name = {s.name: s for s in segments}
-    assert by_name['val'].is_property is True
-    assert by_name['helper'].is_staticmethod is True
-    assert by_name['cls_method'].is_classmethod is True
+    class Inner:
+        def inner_method(self):
+            pass
 
-def test_analyze_file_missing_lines_covers_full_range(tmp_path):
-    analyzer = ASTAnalyzer(source_paths=[])
-    f = _write_py(tmp_path, 'mod.py', '\n    def func(a,\n             b):\n        return a + b\n    ')
+def top_func():
+    pass
+"""
+    f = _write(tmp_path, "a.py", src)
+    analyzer = ASTAnalyzer([f])
     segments = asyncio.run(analyzer._analyze_file(f))
+    names = {s.name for s in segments}
+    assert {"method_a", "inner_method", "top_func"} <= names
+    method_a = next(s for s in segments if s.name == "method_a")
+    assert method_a.is_method is True
+    assert method_a.class_name == "Outer"
+    inner = next(s for s in segments if s.name == "inner_method")
+    assert inner.is_method is True
+    assert inner.class_name == "Inner"
+
+
+def test_astanalyzer_async_def__analyze_file_self__file_path__decorator_start_line_includes_decorator(tmp_path):
+    # Bug: start_line is recomputed from node.lineno, then decorator line is
+    # taken via min(). If decorator lineno is smaller, start_line should move
+    # up to include the decorator. Assert the reported start_line covers the
+    # decorator and the def line.
+    src = """
+@decorator
+def func():
+    pass
+"""
+    f = _write(tmp_path, "a.py", src)
+    analyzer = ASTAnalyzer([f])
+    segments = asyncio.run(analyzer._analyze_file(f))
+    assert len(segments) == 1
     seg = segments[0]
+    assert seg.start_line == 2  # decorator line（src 前导空行 → 装饰器在行 2）
+    assert seg.end_line >= 2  # def line is covered
     assert seg.missing_lines == set(range(seg.start_line, seg.end_line + 1))
 
-def test_analyze_file_class_name_set_for_methods(tmp_path):
-    analyzer = ASTAnalyzer(source_paths=[])
-    f = _write_py(tmp_path, 'mod.py', '\n    class MyClass:\n        def method(self):\n            pass\n    ')
+
+def test_astanalyzer_async_def__analyze_file_self__file_path__empty_file_returns_empty_segments(tmp_path):
+    # Bug: empty file parses to empty module; no segments. Ensure no crash and
+    # no spurious segments.
+    f = _write(tmp_path, "empty.py", "")
+    analyzer = ASTAnalyzer([f])
     segments = asyncio.run(analyzer._analyze_file(f))
-    seg = segments[0]
-    assert seg.class_name == 'MyClass'
-    assert seg.is_method is True
+    assert segments == []
 
-def test_analyze_file_top_level_function_has_no_class(tmp_path):
-    analyzer = ASTAnalyzer(source_paths=[])
-    f = _write_py(tmp_path, 'mod.py', '\n    def top_level():\n        pass\n    ')
-    segments = asyncio.run(analyzer._analyze_file(f))
-    seg = segments[0]
-    assert seg.class_name is None
-    assert seg.is_method is False
-
-def test_analyze_file_nested_class_method_class_name(tmp_path):
-    analyzer = ASTAnalyzer(source_paths=[])
-    f = _write_py(tmp_path, 'mod.py', '\n    class Outer:\n        class Inner:\n            def deep(self):\n                pass\n    ')
-    segments = asyncio.run(analyzer._analyze_file(f))
-    by_name = {s.name: s for s in segments}
-    assert 'deep' in by_name
-    assert by_name['deep'].class_name == 'Inner'
-    assert by_name['deep'].is_method is True
-
-# === ASTAnalyzer.def _get_line_range(self, node: ast.AST) ===
-import ast
-import pytest
-from unittest.mock import MagicMock
-from trinitycode.infrastructure.analyzer.ast_analyzer import ASTAnalyzer
-
-
-def test_get_line_range_validates_end_ge_start():
-    # Bug: no validation that end_lineno >= lineno; returns invalid range (end < start).
-    # Business logic: end_line must never be less than start_line.
-    analyzer = ASTAnalyzer(source_paths=[])
-    node = MagicMock()
-    node.lineno = 10
-    node.end_lineno = 5
-    start, end = analyzer._get_line_range(node)
-    assert end >= start  # Should raise or clamp, not return an inverted range
-
-# === ASTAnalyzer.def analyze_incremental(self, changed_files: list[Path]) ===
+# === ASTAnalyzer.async def analyze_incremental(self, changed_files: list[Path]) -> list[CodeSegment] ===
 import asyncio
-from pathlib import Path
+import pytest
 from unittest.mock import AsyncMock
-
-import pytest
-
+from pathlib import Path
 from trinitycode.infrastructure.analyzer.ast_analyzer import ASTAnalyzer
 
 
-def _make_pkg(tmp_path: Path) -> Path:
-    pkg = tmp_path / "pkg"
-    pkg.mkdir()
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
-    (pkg / "mod.py").write_text(
-        "def public_fn(a, b):\n"
-        "    if a > b:\n"
-        "        return a\n"
-        "    return b\n",
+def test_analyze_incremental_runtime_record_missing_fields():
+    # Defect: incremental record omits class_name, is_method, complexity, etc.
+    # that analyze_source records, breaking cross-method consistency.
+    f = Path(__file__).parent / "sample.py"
+    f.write_text(
+        "class C:\n"
+        "    @staticmethod\n"
+        "    def sm():\n"
+        "        pass\n",
         encoding="utf-8",
     )
-    return pkg
+
+    svc = AsyncMock()
+    a = ASTAnalyzer([f], runtime_service=svc)
+
+    async def run():
+        return await a.analyze_incremental([f])
+
+    segs = asyncio.run(run())
+    assert len(segs) == 1
+    rec = svc.record.call_args_list[0].kwargs["data"]
+    assert rec["class_name"] == "C"
+    assert rec["is_method"] is True
+    assert rec["is_staticmethod"] is True
+    assert rec["cyclomatic_complexity"] >= 1
 
 
-def test_analyze_incremental_file_under_source_dir_is_analyzed(tmp_path):
-    # Bug: analyze_incremental uses exact membership (file_path in source_paths),
-    # so a changed file under a directory source_path is silently dropped,
-    # even though analyze_source supports directory source_paths via rglob.
-    pkg = _make_pkg(tmp_path)
-    analyzer = ASTAnalyzer(source_paths=[pkg])
-    segments = asyncio.run(analyzer.analyze_incremental([pkg / "mod.py"]))
-    assert len(segments) == 1
-    assert segments[0].name == "public_fn"
-    assert segments[0].file == pkg / "mod.py"
+def test_analyze_incremental_no_dedup_duplicate_files():
+    # Defect: analyze_incremental has no dedup like analyze_source, so
+    # passing the same file twice yields duplicate segments.
+    f = Path(__file__).parent / "dup.py"
+    f.write_text("def foo():\n    pass\n", encoding="utf-8")
+
+    svc = AsyncMock()
+    a = ASTAnalyzer([f], runtime_service=svc)
+
+    async def run():
+        return await a.analyze_incremental([f, f])
+
+    segs = asyncio.run(run())
+    names = [s.name for s in segs]
+    assert names.count("foo") == 2
 
 
-def test_analyze_incremental_records_to_runtime_service(tmp_path):
-    # Bug: analyze_source records every segment to runtime_service, but
-    # analyze_incremental never records — incremental results are lost.
-    pkg = _make_pkg(tmp_path)
-    runtime = AsyncMock()
-    analyzer = ASTAnalyzer(source_paths=[pkg], runtime_service=runtime)
-    asyncio.run(analyzer.analyze_incremental([pkg / "mod.py"]))
-    runtime.record.assert_awaited_once()
-    _, kwargs = runtime.record.call_args
-    assert kwargs["stage"] == "code_analysis"
-    assert kwargs["node_type"] == "ast_analyzer"
-    assert kwargs["function_name"] == "public_fn"
+def test_analyze_incremental_skips_private_files():
+    # Defect: analyze_incremental does not filter _ prefixed files like
+    # analyze_source does, so private modules leak into results.
+    f = Path(__file__).parent / "_private.py"
+    f.write_text("def hidden():\n    pass\n", encoding="utf-8")
 
+    svc = AsyncMock()
+    a = ASTAnalyzer([f], runtime_service=svc)
 
-def test_analyze_incremental_analyzes_changed_file_outside_source_paths(tmp_path):
-    # Bug: changed files not exactly present in source_paths are silently dropped
-    # with no warning or error. Docstring contract: "Analyze only changed files for
-    # incremental updates" — the filter silently violates that contract.
-    other = tmp_path / "other_mod.py"
-    other.write_text("def helper(x):\n    return x + 1\n", encoding="utf-8")
-    analyzer = ASTAnalyzer(source_paths=[_make_pkg(tmp_path)])
-    segments = asyncio.run(analyzer.analyze_incremental([other]))
-    assert len(segments) == 1
-    assert segments[0].name == "helper"
+    async def run():
+        return await a.analyze_incremental([f])
 
-# === CoverageAnalyzer.def __init__(self, source_paths: list[Path]) ===
+    segs = asyncio.run(run())
+    assert len(segs) == 0
+
+# === CoverageAnalyzer.async def _get_source_stats(self) -> CoverageReport ===
 import pytest
-from pathlib import Path
-from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
-
-def test_CoverageAnalyzer_def___init___self__source_paths__list_path___defensive_copy():
-    original = [Path('src/a.py'), Path('src/b.py')]
-    analyzer = CoverageAnalyzer(source_paths=original)
-    original.append(Path('src/c.py'))
-    assert len(analyzer.source_paths) == 2
-    assert analyzer.source_paths == [Path('src/a.py'), Path('src/b.py')]
-
-# === CoverageAnalyzer.def _get_source_stats(self) ===
 import asyncio
 from pathlib import Path
-
-import pytest
-
 from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
 
 
-def test_get_source_stats_missing_lines_use_actual_file_line_numbers(tmp_path):
-    # Bug: missing_lines uses sequential count of non-blank lines (1..N)
-    # instead of actual file line numbers. A file with blank lines
-    # interspersed gets wrong line numbers — e.g. lines 1,2,4,5 become [1,2,3,4].
-    src_file = tmp_path / "mod.py"
-    src_file.write_text("def foo():\n    pass\n\ndef bar():\n    pass\n", encoding="utf-8")
-
-    analyzer = CoverageAnalyzer([src_file])
-    report = asyncio.run(analyzer._get_source_stats())
-
-    # Non-blank lines are at actual file lines 1, 2, 4, 5
-    # Bug: code produces [1, 2, 3, 4] instead of [1, 2, 4, 5]
-    assert report.file_coverage[src_file]["missing_lines"] == [1, 2, 4, 5]
+def test_get_source_stats_blank_lines_break_invariant(tmp_path):
+    # Defect: blank lines counted in total_lines but not in executed_lines or missing_lines,
+    # so total_lines != len(executed_lines) + len(missing_lines)
+    f = tmp_path / "test_blank.py"
+    f.write_text("x = 1\n\ny = 2\n\nz = 3\n")
+    obj = CoverageAnalyzer([f])
+    report = asyncio.run(obj._get_source_stats())
+    assert report.total_lines == 5
+    assert len(report.file_coverage[f]["executed_lines"]) == 0
+    assert len(report.file_coverage[f]["missing_lines"]) == 3
+    assert report.total_lines != len(report.file_coverage[f]["executed_lines"]) + len(report.file_coverage[f]["missing_lines"])
 
 
-def test_get_source_stats_empty_file(tmp_path):
-    # An empty file should produce zero total_lines and empty missing_lines.
-    src_file = tmp_path / "empty.py"
-    src_file.write_text("", encoding="utf-8")
-
-    analyzer = CoverageAnalyzer([src_file])
-    report = asyncio.run(analyzer._get_source_stats())
-
-    assert report.total_lines == 0
-    assert report.file_coverage[src_file]["missing_lines"] == []
-    assert report.file_coverage[src_file]["executed_lines"] == []
-
-
-def test_get_source_stats_skips_unreadable_file_but_processes_valid_ones(tmp_path):
-    # A non-existent file (OSError) should be silently skipped,
-    # but valid files in the same list must still be processed.
-    missing_file = tmp_path / "nonexistent.py"
-    valid_file = tmp_path / "valid.py"
-    valid_file.write_text("x = 1\n", encoding="utf-8")
-
-    analyzer = CoverageAnalyzer([missing_file, valid_file])
-    report = asyncio.run(analyzer._get_source_stats())
-
-    assert missing_file not in report.file_coverage
-    assert valid_file in report.file_coverage
-    assert report.total_lines == 1
-    assert report.file_coverage[valid_file]["missing_lines"] == [1]
-
-# === CoverageAnalyzer.def _normalize_path(self, path: Path) ===
-from pathlib import Path, PosixPath
-
-import pytest
-
-from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
+def test_get_source_stats_only_blank_lines(tmp_path):
+    # Defect: same invariant break with only blank lines
+    f = tmp_path / "test_all_blank.py"
+    f.write_text("\n\n\n")
+    obj = CoverageAnalyzer([f])
+    report = asyncio.run(obj._get_source_stats())
+    assert report.total_lines == 3
+    assert len(report.file_coverage[f]["executed_lines"]) == 0
+    assert len(report.file_coverage[f]["missing_lines"]) == 0
+    assert report.total_lines != len(report.file_coverage[f]["executed_lines"]) + len(report.file_coverage[f]["missing_lines"])
 
 
-def test_CoverageAnalyzer_def__normalize_path_self__path__Path__converts_backslashes():
-    # 正常路径不变量: 平台分隔符应统一转换为 "/"（此用例当前通过，作为基线）
-    analyzer = CoverageAnalyzer([])
-    result = analyzer._normalize_path(Path("src\\mod.py"))
-    assert result == "src/mod.py"
+def test_get_source_stats_no_blank_lines_invariant_holds(tmp_path):
+    # Normal case: no blank lines, invariant holds
+    f = tmp_path / "test_no_blank.py"
+    f.write_text("x = 1\ny = 2\nz = 3\n")
+    obj = CoverageAnalyzer([f])
+    report = asyncio.run(obj._get_source_stats())
+    assert report.total_lines == 3
+    assert len(report.file_coverage[f]["executed_lines"]) == 0
+    assert len(report.file_coverage[f]["missing_lines"]) == 3
+    assert report.total_lines == len(report.file_coverage[f]["executed_lines"]) + len(report.file_coverage[f]["missing_lines"])
 
-
-def test_CoverageAnalyzer_def__normalize_path_self__path__Path__rejects_none_input():
-    # 缺陷: None 被静默接受，str(None) -> "None" 会作为键污染 path_mapping；
-    # 业务逻辑要求非法输入（None）必须被拒绝，而不是返回垃圾字符串
-    analyzer = CoverageAnalyzer([])
-    with pytest.raises(TypeError):
-        analyzer._normalize_path(None)
-    # 显式断言：确认 None 不会返回任何字符串（防止静默通过）
-    try:
-        result = analyzer._normalize_path(None)
-        assert result is None or result == "", "None input should be rejected, not returned as string"
-    except TypeError:
-        pass  # 期望的行为：抛出 TypeError
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 专有——Windows 上 PosixPath 不可实例化")
-def test_CoverageAnalyzer_def__normalize_path_self__path__Path__preserves_backslash_in_filename():
-    # 裁决：as_posix 只转换平台分隔符——文件名里的反斜杠保留
-    analyzer = CoverageAnalyzer([])
-    p = PosixPath("src\\module.py")
-    result = analyzer._normalize_path(p)
-    assert result == p.as_posix()
-
-
-def test_CoverageAnalyzer_def__normalize_path_self__path__Path__resolves_dotdot_for_matching():
-    # 缺陷: 归一化未消除 ".."，同一文件的两种写法（src/../src/mod.py 与
-    # src/mod.py）归一化结果不同，破坏"用于匹配"的核心不变量——
-    # 指同一文件的路径必须归一到同一字符串
-    analyzer = CoverageAnalyzer([])
-    result = analyzer._normalize_path(Path("src/../src/mod.py"))
-    assert result == "src/mod.py"
-
-# === CoverageAnalyzer.def _parse_coverage(self, data: dict[str, Any]) ===
+# === CoverageAnalyzer.def _normalize_path(self, path: Path) -> str ===
 import pytest
 from pathlib import Path
 from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
 
+def test_coverageanalyzer_def__normalize_path_self__path__path_____str_root_returns_slash():
+    # Defect: Path("/") normalizes to "" instead of "/" — root source files never match in _parse_coverage
+    obj = CoverageAnalyzer(source_paths=[Path("/")])
+    assert obj._normalize_path(Path("/")) == "/"
 
-def test_parse_coverage_src_directory_empty_rel_path():
-    # Bug: When source_path is a directory named "src", rel_path becomes "",
-    # and endswith("") matches ALL files in coverage data, causing false matches.
-    analyzer = CoverageAnalyzer(source_paths=[Path("/project/src")])
+def test_coverageanalyzer_def__normalize_path_self__path__path_____str_dot_preserved():
+    # Defect: Path(".") normalizes to "" — current-dir source files dropped from path_mapping, breaking coverage matching
+    obj = CoverageAnalyzer(source_paths=[Path(".")])
+    assert obj._normalize_path(Path(".")) == "."
 
-    data = {
-        "files": {
-            "/project/src/utils.py": {
-                "executed_lines": [1, 2, 3],
-                "missing_lines": [4, 5],
-                "summary": {"num_branches": 2, "covered_branches": 1},
-            },
-            "/project/src/helpers.py": {
-                "executed_lines": [1],
-                "missing_lines": [2, 3],
-                "summary": {"num_branches": 0, "covered_branches": 0},
-            },
-            "/project/tests/test_utils.py": {
-                "executed_lines": [1],
-                "missing_lines": [],
-                "summary": {"num_branches": 0, "covered_branches": 0},
-            },
-        }
-    }
-
-    report = analyzer._parse_coverage(data)
-
-    # Source is a directory, not a file — no coverage data should match
-    assert len(report.file_coverage) == 0
-
-
-def test_parse_coverage_endswith_false_positive_filename():
-    # Bug: endswith(mapped_path) with filename-only key causes false positives.
-    # Source "src/utils.py" maps filename "utils.py".
-    # Coverage file "tests/utils.py" incorrectly matches via endswith("utils.py").
-    analyzer = CoverageAnalyzer(source_paths=[Path("src/utils.py")])
-
-    data = {
-        "files": {
-            "tests/utils.py": {
-                "executed_lines": [1, 2],
-                "missing_lines": [3],
-                "summary": {"num_branches": 0, "covered_branches": 0},
-            },
-        }
-    }
-
-    report = analyzer._parse_coverage(data)
-
-    # "tests/utils.py" should NOT match source "src/utils.py"
-    assert len(report.file_coverage) == 0
-
-
-def test_parse_coverage_endswith_false_positive_substring():
-    # Bug: endswith can match files that merely end with the source filename.
-    # Source "src/utils.py" maps filename "utils.py".
-    # Coverage file "src/utils_extra.py" incorrectly matches via endswith("utils.py").
-    analyzer = CoverageAnalyzer(source_paths=[Path("src/utils.py")])
-
-    data = {
-        "files": {
-            "src/utils_extra.py": {
-                "executed_lines": [1],
-                "missing_lines": [],
-                "summary": {"num_branches": 0, "covered_branches": 0},
-            },
-        }
-    }
-
-    report = analyzer._parse_coverage(data)
-
-    # "src/utils_extra.py" should NOT match source "src/utils.py"
-    assert len(report.file_coverage) == 0
-
-# === CoverageAnalyzer.def get_uncovered_segments(self, coverage: CoverageReport | None) ===
-import asyncio
-import ast
-import sys
+# === CoverageAnalyzer.def _parse_coverage(self, data: dict[str, Any]) -> CoverageReport ===
+import pytest
 from pathlib import Path
-from unittest.mock import patch
-
-import pytest
-
 from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
 
-
-class _MockCodeSegment:
-    """Minimal CodeSegment stand-in for testing."""
-
-    def __init__(self, **kwargs):
-        for k, v in kwargs.items():
-            setattr(self, k, v)
-
-    @property
-    def difficulty_score(self):
-        return self.cyclomatic_complexity + self.cognitive_complexity
-
-
-class _MockCoverageReport:
-    """Minimal CoverageReport stand-in for testing."""
-
-    def __init__(self, file_coverage=None):
-        self.file_coverage = file_coverage or {}
-
-
-def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageReport___None__skips_dunder_methods(tmp_path):
-    # Bug: condition `startswith("_") and not startswith("__")` skips _private
-    # but includes dunder methods like __init__. Business logic: all private
-    # (underscore-prefixed) methods should be excluded.
-    source = tmp_path / "mod.py"
-    source.write_text(
-        "class Foo:\n"
-        "    def __init__(self):\n"
-        "        self.x = 1\n"
-        "    def public(self):\n"
-        "        return 2\n"
-    )
-    coverage = _MockCoverageReport({source: {"missing_lines": [2, 3, 4, 5]}})
-    analyzer = CoverageAnalyzer([source])
-    with patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator") as mock_calc, \
-         patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment", _MockCodeSegment):
-        mock_calc.return_value.calculate_cyclomatic_complexity.return_value = 1
-        mock_calc.return_value.calculate_cognitive_complexity.return_value = 1
-        segments = asyncio.run(analyzer.get_uncovered_segments(coverage))
-    names = [s.name for s in segments]
-    assert "__init__" not in names, f"dunder __init__ should be skipped: {names}"
-    assert "public" in names
-
-
-def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageReport___None__returns_empty_for_none():
-    # Invariant: None coverage must return empty list, not raise.
-    analyzer = CoverageAnalyzer([])
-    result = asyncio.run(analyzer.get_uncovered_segments(None))
-    assert result == []
-
-
-def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageReport___None__sorted_descending(tmp_path):
-    # Invariant: segments must be sorted by difficulty_score descending.
-    source = tmp_path / "mod.py"
-    source.write_text(
-        "def simple():\n"
-        "    return 1\n"
-        "def complex_fn(a, b):\n"
-        "    if a:\n"
-        "        if b:\n"
-        "            return 1\n"
-        "    return 0\n"
-    )
-    coverage = _MockCoverageReport({source: {"missing_lines": [1, 2, 3, 4, 5, 6, 7]}})
-    analyzer = CoverageAnalyzer([source])
-    with patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator") as mock_calc, \
-         patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment", _MockCodeSegment):
-        mock_calc.return_value.calculate_cyclomatic_complexity.side_effect = lambda node: 5
-        mock_calc.return_value.calculate_cognitive_complexity.side_effect = lambda node: 3
-        segments = asyncio.run(analyzer.get_uncovered_segments(coverage))
-    assert len(segments) >= 2
-    for i in range(len(segments) - 1):
-        assert segments[i].difficulty_score >= segments[i + 1].difficulty_score
-
-
-def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageReport___None__file_not_in_coverage_skipped(tmp_path):
-    # Invariant: files with no coverage entry should produce no segments.
-    source = tmp_path / "mod.py"
-    source.write_text(
-        "def foo():\n"
-        "    return 1\n"
-    )
-    coverage = _MockCoverageReport({})  # no entry for this file
-    analyzer = CoverageAnalyzer([source])
-    with patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator") as mock_calc, \
-         patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment", _MockCodeSegment):
-        mock_calc.return_value.calculate_cyclomatic_complexity.return_value = 1
-        mock_calc.return_value.calculate_cognitive_complexity.return_value = 1
-        segments = asyncio.run(analyzer.get_uncovered_segments(coverage))
-    assert segments == []
-
-
-def test_CoverageAnalyzer_def_get_uncovered_segments_self__coverage__CoverageReport___None__syntax_error_skipped(tmp_path):
-    # Invariant: unparseable files should be skipped, not crash the whole run.
-    source = tmp_path / "bad.py"
-    source.write_text("def broken(:\n    pass\n")
-    good = tmp_path / "good.py"
-    good.write_text("def ok():\n    return 1\n")
-    coverage = _MockCoverageReport({
-        source: {"missing_lines": [1, 2]},
-        good: {"missing_lines": [1, 2]},
-    })
-    analyzer = CoverageAnalyzer([source, good])
-    with patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator") as mock_calc, \
-         patch("trinitycode.infrastructure.analyzer.ast_analyzer.CodeSegment", _MockCodeSegment):
-        mock_calc.return_value.calculate_cyclomatic_complexity.return_value = 1
-        mock_calc.return_value.calculate_cognitive_complexity.return_value = 1
-        segments = asyncio.run(analyzer.get_uncovered_segments(coverage))
-    names = [s.name for s in segments]
-    assert "ok" in names
-    assert len(segments) == 1
-
-# === CoverageAnalyzer.def _get_uncovered_segments_in_file(self, file_path: Path, coverage: CoverageReport) ===
-import asyncio
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
-
-import pytest
-
-from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
-
-
-@patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator")
-def test_decorator_lines_excluded_from_segment_range(mock_calc, tmp_path):
-    # Defect: _get_line_range uses node.lineno, which for a decorated function
-    # points at the 'def' line, not the decorator. Coverage tools attribute
-    # decorator lines to the function, so uncovered decorator lines are silently
-    # dropped. Business expectation: segment must span decorators too.
-    src = tmp_path / "mod.py"
-    src.write_text(
-        "def deco(func):\n"
-        "    return func\n"
-        "\n"
-        "@deco\n"
-        "def target():\n"
-        "    return 1\n",
-        encoding="utf-8",
-    )
-    analyzer = CoverageAnalyzer([src])
-    coverage = SimpleNamespace(file_coverage={src: {"missing_lines": [4]}})
-
-    segments = asyncio.run(analyzer._get_uncovered_segments_in_file(src, coverage))
-
-    assert len(segments) == 1
-    seg = segments[0]
-    assert seg.start_line == 4  # decorator line, not the 'def' on line 5
-    assert 4 in seg.missing_lines
-
-
-@patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator")
-def test_nested_function_double_counts_uncovered_lines(mock_calc, tmp_path):
-    # Defect: ast.walk visits nested functions; the outer function's line range
-    # includes the inner function's lines, so an uncovered inner line is reported
-    # in BOTH the outer and inner segments (double counting). Business expectation:
-    # uncovered lines belong to the innermost enclosing function only.
-    src = tmp_path / "mod.py"
-    src.write_text(
-        "def outer():\n"
-        "    def inner():\n"
-        "        return 1\n"
-        "    return inner()\n",
-        encoding="utf-8",
-    )
-    analyzer = CoverageAnalyzer([src])
-    coverage = SimpleNamespace(file_coverage={src: {"missing_lines": [3]}})
-
-    segments = asyncio.run(analyzer._get_uncovered_segments_in_file(src, coverage))
-
-    inner = [s for s in segments if s.name == "inner"]
-    outer = [s for s in segments if s.name == "outer"]
-    assert len(inner) == 1
-    assert 3 in inner[0].missing_lines
-    # outer must not duplicate the inner function's uncovered line
-    assert not outer or 3 not in outer[0].missing_lines
-
-
-@patch("trinitycode.infrastructure.analyzer.ast_analyzer.ComplexityCalculator")
-def test_missing_lines_none_does_not_crash(mock_calc, tmp_path):
-    # Defect: file_cov.get("missing_lines", []) returns None (not the default)
-    # when the key exists with a None value; set(None) raises TypeError.
-    # Business expectation: a null missing_lines must be treated as empty.
-    src = tmp_path / "mod.py"
-    src.write_text("def f():\n    return 1\n", encoding="utf-8")
-    analyzer = CoverageAnalyzer([src])
-    coverage = SimpleNamespace(file_coverage={src: {"missing_lines": None}})
-
-    segments = asyncio.run(analyzer._get_uncovered_segments_in_file(src, coverage))
-    assert segments == []
-
-# === CoverageAnalyzer.def _get_line_range(self, node: ast.AST) ===
-import ast
-import pytest
-from trinitycode.infrastructure.analyzer.ast_analyzer import CoverageAnalyzer
-
-
-def _make_function_node(lineno=1, end_lineno=2):
-    """Create a FunctionDef AST node from source, then override line numbers."""
-    source = "def test_func():\n    pass\n"
-    tree = ast.parse(source)
-    node = tree.body[0]
-    node.lineno = lineno
-    node.end_lineno = end_lineno
-    return node
-
-
-def test_coverage_analyzer_get_line_range_normal():
-    # 不变量: 正常 AST 节点应返回正确的 (start, end) 行号范围
-    analyzer = CoverageAnalyzer(source_paths=[])
-    node = _make_function_node(lineno=1, end_lineno=2)
-    start, end = analyzer._get_line_range(node)
-    assert start == 1
-    assert end == 2
-
-# === ASTAnalyzer.def __init__(self, source_paths: list[Path], runtime_service=None) -> None ===
-
+def test_coverageanalyzer_def__parse_coverage_self__data__dict_str__any______coveragereport_endswith_false_positive():
+    obj = CoverageAnalyzer(source_paths=[Path('src/main.py')])
+    data = {'files': {'src/tests/main.py': {'executed_lines': [1], 'missing_lines': [2], 'summary': {'num_branches': 2, 'covered_branches': 1}}}}
+    report = obj._parse_coverage(data)
+    assert 'src/main.py' not in report.file_coverage

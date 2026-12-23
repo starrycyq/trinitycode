@@ -25,7 +25,15 @@ class ConfigWizard:
         Args:
             config_dir: Configuration directory (default: .trinitycode in current directory)
         """
-        self.config_dir = config_dir or Path.cwd() / ".trinitycode"
+        # str → Path 转换；空 Path() 回退 cwd/.trinitycode（不静默丢失调用方意图）
+        if config_dir is None:
+            self.config_dir = Path.cwd() / ".trinitycode"
+        elif isinstance(config_dir, str):
+            self.config_dir = Path(config_dir) if config_dir.strip() else Path.cwd() / ".trinitycode"
+        elif config_dir == Path() or not str(config_dir).strip():
+            self.config_dir = Path.cwd() / ".trinitycode"  # 空 Path → cwd/.trinitycode
+        else:
+            self.config_dir = config_dir
         self.config_file = self.config_dir / "config.json"
         self.env_file = self.config_dir / ".env"  # .env 跟随 config_dir，不污染 cwd
 
@@ -336,6 +344,9 @@ class ConfigWizard:
         elif output_format == "markdown":
             print("\n  查看 Markdown 报告：")
             print("    cat test_report.md")
+        elif output_format == "json":
+            print("\n  查看 JSON 报告：")
+            print("    cat test_report.json")
 
         print("\n  查看帮助：")
         print("    python -m trinitycode --help")

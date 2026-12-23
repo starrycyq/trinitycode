@@ -37,7 +37,8 @@ class C:
     PURPLE = "#bb9af7"   # 品牌
     GREEN = "#9ece6a"    # 成功/生成
     RED = "#f7768e"      # 失败/修复
-    ORANGE = "#e0af68"   # 警告/执行
+    ORANGE = "#ff9e64"   # 警告/执行
+    AMBER = "#e0af68"     # 警告（ORANGE 的姊妹色——两者必须不同）
     CYAN = "#7dcfff"     # 分析/按键
 
 
@@ -55,13 +56,26 @@ NODE_TYPE_KEYWORDS = {
 
 def classify_node(node_id: str) -> str:
     """根据节点 ID 分类。返回 analysis/generation/execution/repair/other。"""
-    if not isinstance(node_id, str):
-        return "other"  # None/非字符串——非法 ID，归为其他不崩溃
+    if not isinstance(node_id, str) or not node_id.strip():
+        return "other"  # None/空串——非法 ID，归为其他不崩溃
     node_id_lower = node_id.lower()
+    # 空关键词不匹配（"" 是任何字符串的子串——会误判）
+    candidates = []
     for ntype, keywords in NODE_TYPE_KEYWORDS.items():
         for kw in keywords:
-            if kw in node_id_lower:
-                return ntype
+            if kw:
+                candidates.append((len(kw), ntype, kw))
+    # 精确匹配（kw == node_id）优先于子串匹配
+    for _, ntype, kw in sorted(candidates, key=lambda c: c[0], reverse=True):
+        if kw == node_id_lower:
+            return ntype
+    # 子串匹配——长关键词优先；等长关键词按类型优先级（execution/repair/generation 优先于 analysis）
+    _type_priority = {"execution": 0, "repair": 1, "generation": 2, "analysis": 3}
+    for _, ntype, kw in sorted(
+        candidates, key=lambda c: (-c[0], _type_priority.get(c[1], 9))
+    ):
+        if kw in node_id_lower:
+            return ntype
     return "other"
 
 
@@ -123,17 +137,24 @@ class DashboardCard(Static):
         tag_color = color_map.get(self.card_class, C.PURPLE)
 
         if self.variant == "primary":
-            return (
-                f"[{tag_color} bold]{self.tag}[/]\n"
-                f"[{C.TEXT} bold]{self.title_text}[/]\n"
-                f"[{C.MUTED}]{self.desc_text}[/]\n"
-                f"[{C.PURPLE} italic]Enter 开始[/]"
-            )
-        return (
+            action_hint = self.action or "Enter 开始"
+            lines = [
+                f"[{tag_color} bold]{self.tag}[/]",
+                f"[{C.TEXT} bold]{self.title_text}[/]",
+                f"[{C.MUTED}]{self.desc_text}[/]",
+                f"[{C.PURPLE} italic]{action_hint}[/]",
+            ]
+            if self.hint:
+                lines.append(f"[{C.MUTED}]{self.hint}[/]")
+            return "\n".join(lines)
+        lines = [
             f"[{tag_color} bold]{self.tag}[/] "
             f"[{C.TEXT} bold]{self.title_text}[/]\n"
-            f"[{C.MUTED}]{self.desc_text}[/]"
-        )
+            f"[{C.MUTED}]{self.desc_text}[/]",
+        ]
+        if self.hint:
+            lines.append(f"[{C.MUTED}]{self.hint}[/]")
+        return "\n".join(lines)
 
     def on_click(self) -> None:
         self.post_message(self.Selected(self.action))
@@ -209,6 +230,7 @@ class StatBar(Static):
     def __init__(self, engine: Any, id: str = "stat-bar") -> None:
         super().__init__(id=id)
         self.engine = engine
+        self._last_text = ""
 
     def on_mount(self) -> None:
         self.refresh_stats()
@@ -220,6 +242,12 @@ class StatBar(Static):
         history = stats.get("history", 0)
         total_tokens = stats.get("total_tokens", 0)
         success_rate = stats.get("success_rate", 0.0)
+        # 钳制到 [0, 1]——越界值（如 AVG 返回 >1）会产生越界百分比；None → 0.0
+        try:
+            sr = float(success_rate)
+        except (TypeError, ValueError):
+            sr = 0.0
+        success_rate = min(max(sr, 0.0), 1.0)
 
         if total_tokens >= 1_000_000:
             tok_str = f"{total_tokens / 1_000_000:.1f}M"
@@ -228,7 +256,7 @@ class StatBar(Static):
         else:
             tok_str = str(total_tokens)
 
-        self.update(
+        self._last_text = (
             f"  [{C.TEXT} bold]{nodes}[/] [{C.MUTED}]节点[/]  "
             f"[{C.BORDER}]│[/]  "
             f"[{C.TEXT} bold]{presets}[/] [{C.MUTED}]预设[/]  "
@@ -239,6 +267,7 @@ class StatBar(Static):
             f"[{C.BORDER}]│[/]  "
             f"[{C.TEXT} bold]{success_rate:.0%}[/] [{C.MUTED}]成功率[/]"
         )
+        self.update(self._last_text)
 
     def _fetch_stats(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -367,7 +396,8 @@ class PipelineProgress(Static):
             self._render_pipeline()
 
     def complete_node(self, index: int, time_ms: float | None = None, success: bool = True, error: str | None = None) -> None:
-        if 0 <= index < len(self.nodes):
+        # 只能完成当前正在运行的节点——不允许乱序完成
+        if 0 <= index < len(self.nodes) and index == self.current_index:
             self.nodes[index]["status"] = "done" if success else "failed"
             self.nodes[index]["time_ms"] = time_ms
             self.nodes[index]["error"] = error
@@ -395,6 +425,9 @@ class PipelineProgress(Static):
                 icon = f"[{C.RED}]✗[/]"
                 time_str = "失败"
                 bar = f"[{C.RED}]━━━━━━━━━━[/]"
+                # 失败节点显示错误信息（node["error"] 不再丢失）
+                if node.get("error"):
+                    time_str = f"失败: {node['error']}"[:20]
             else:
                 icon = f"[{C.MUTED}]○[/]"
                 time_str = ""

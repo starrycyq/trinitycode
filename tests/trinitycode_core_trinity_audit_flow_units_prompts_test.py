@@ -391,3 +391,6 @@ def test__principles_section_non_python_whitespace_only_lines_preserved():
 
 # === _principles_section ===
 
+
+# === build_prompt ===
+

@@ -14,7 +14,7 @@ class TrinityCodeError(Exception):
 
     def __init__(
         self,
-        message: str,
+        message: str = "",
         details: dict[str, Any] | None = None,
         cause: Exception | None = None,
     ) -> None:
@@ -25,20 +25,25 @@ class TrinityCodeError(Exception):
             details: Additional error details
             cause: Original exception that caused this error
         """
-        super().__init__(message)
+        # 有 message 时传给 Exception（args 含 message——repr/str 兼容）；
+        # 无 message 时不传（args=()——无参构造契约）
+        if message:
+            super().__init__(message)
+        else:
+            super().__init__()
         self.message = message
-        self.details = details or {}
+        self.details = dict(details) if details else {}  # 拷贝——不共享调用方 dict
         self.cause = cause
 
     def __str__(self) -> str:
-        """Get string representation.
-
-        Returns:
-            Error message string
-        """
+        """Get string representation——用 self.message 而非 args（args 可能为空）。"""
         if self.cause:
             return f"{self.message} (caused by: {self.cause})"
         return self.message
+
+    def __repr__(self) -> str:
+        """Get repr representation——包含 message（args 可能为空）。"""
+        return f"{type(self).__name__}({self.message!r})"
 
 
 class ConfigurationError(TrinityCodeError):
@@ -92,7 +97,17 @@ class LLMError(TrinityCodeError):
 class FileOperationError(TrinityCodeError):
     """File operation errors."""
 
-    pass
+    def __init__(
+        self,
+        message: str,
+        file_path: str | None = None,
+        operation_type: str | None = None,
+        details: dict[str, Any] | None = None,
+        cause: Exception | None = None,
+    ) -> None:
+        super().__init__(message, details, cause)
+        self.file_path = file_path
+        self.operation_type = operation_type
 
 
 class SecurityError(TrinityCodeError):
@@ -129,7 +144,7 @@ class APIError(TrinityCodeError):
         """
         super().__init__(message, details, cause)
         self.status_code = status_code
-        self.response_data = response_data or {}
+        self.response_data = response_data if response_data is not None else {}  # 保留引用（空 dict 也是调用方的）
 
     def __str__(self) -> str:
         """Get string representation.
@@ -137,7 +152,7 @@ class APIError(TrinityCodeError):
         Returns:
             Error message string
         """
-        if self.status_code:
+        if self.status_code is not None:
             return f"{self.message} (status: {self.status_code})"
         return super().__str__()
 
@@ -148,7 +163,15 @@ class TrinityTimeoutError(TrinityCodeError):
     Note: Named TrinityTimeoutError to avoid shadowing the built-in TimeoutError.
     """
 
-    pass
+    def __init__(
+        self,
+        message: str,
+        timeout_ms: int | None = None,
+        details: dict[str, Any] | None = None,
+        cause: Exception | None = None,
+    ) -> None:
+        super().__init__(message, details, cause)
+        self.timeout_ms = timeout_ms
 
 
 class RateLimitError(TrinityCodeError):

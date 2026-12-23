@@ -12,6 +12,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+# None 容错用的空结构桩——_generate_suggestions 各输入 None 时回退
+from types import SimpleNamespace as _NS
+
+_EMPTY_STRUCTURE = _NS(
+    high_complexity_functions=[], average_complexity=0.0,
+)
+_EMPTY_RESULT = _NS(
+    coverage_improvement=0.0, success_rate=100.0, errors=[], warnings=[],
+)
+
 from trinitycode.domain.models import (
     CoverageReport,
     GenerationResult,
@@ -167,7 +177,7 @@ class ReportGenerator:
             }
 
         analysis_report = {
-            "total_failures": len(failure_analyses),
+            "total_failures": 0,  # 只计有效 dict 元素（None/非 dict 不算失败）
             "by_type": {"test_design_issue": 0, "code_defect": 0, "environment_issue": 0},
             "by_category": {
                 "import_error": 0,
@@ -179,12 +189,19 @@ class ReportGenerator:
         }
 
         for analysis in failure_analyses:
+            if not isinstance(analysis, dict):
+                continue  # None/非 dict 元素——跳过（如实，不崩）
+            analysis_report["total_failures"] += 1
             ftype = analysis.get("failure_type", "unknown")
+            if ftype is None:
+                ftype = "unknown"  # None → "unknown"，不污染 by_type
             if ftype in analysis_report["by_type"]:
                 analysis_report["by_type"][ftype] += 1
             else:
                 analysis_report["by_type"][ftype] = analysis_report["by_type"].get(ftype, 0) + 1
             ecat = analysis.get("error_category", "unknown")
+            if ecat is None:
+                ecat = "unknown"  # None → "unknown"，不污染 by_category
             if ecat in analysis_report["by_category"]:
                 analysis_report["by_category"][ecat] += 1
             else:
@@ -233,14 +250,18 @@ class ReportGenerator:
         classification: dict[str, int],
         coverage_report: dict[str, Any],
     ) -> list[str]:
-        """Generate actionable, specific suggestions."""
+        """Generate actionable, specific suggestions。"""
         suggestions = []
 
+        # None 输入——返回空列表（不崩）
+        if failure_analysis_report is None and classification is None and coverage_report is None:
+            return suggestions
+
         # 全 .get 容错——缺失键/None 按零处理
-        total_failures = failure_analysis_report.get("total_failures") or 0
-        classification_test = classification.get("test_design_issues") or 0
-        code_defects = classification.get("code_defects") or 0
-        environment_issues = classification.get("environment_issues") or 0
+        total_failures = (failure_analysis_report or {}).get("total_failures") or 0
+        classification_test = (classification or {}).get("test_design_issues") or 0
+        code_defects = (classification or {}).get("code_defects") or 0
+        environment_issues = (classification or {}).get("environment_issues") or 0
 
         if classification_test > 0:
             suggestions.append(
@@ -270,6 +291,18 @@ class ReportGenerator:
                 "This suggests TrinityCode's test generation needs improvement. "
                 "Focus on enhancing API signature understanding, import checking, "
                 "and type annotation handling."
+            )
+
+        # 覆盖率建议——coverage_report 低覆盖时给建议（不再被忽略）
+        line_coverage = (coverage_report or {}).get("line_coverage", 100.0)
+        try:
+            line_coverage = float(line_coverage)
+        except (TypeError, ValueError):
+            line_coverage = 100.0
+        if line_coverage < 80.0:
+            suggestions.append(
+                f"Coverage is {line_coverage:.1f}%. "
+                "Consider adding more tests for uncovered code paths."
             )
 
         return suggestions
@@ -497,8 +530,18 @@ class ReportGenerator:
         """
         suggestions: list[str] = []
 
+        # None 容错——各输入独立判空（不崩）
+        coverage_report = coverage_report or {}
+        quality_issues = quality_issues or []
+        code_structure = code_structure or _EMPTY_STRUCTURE
+        generation_result = generation_result or _EMPTY_RESULT
+
         # Coverage suggestions——80-90% 区间也给建议（不误导 "Excellent" 回退）
         line_coverage = coverage_report.get("line_coverage", 0.0)
+        try:
+            line_coverage = float(line_coverage)
+        except (TypeError, ValueError):
+            line_coverage = 0.0
         if line_coverage < 80.0:
             suggestions.append(
                 f"Coverage is {line_coverage:.1f}%. "
@@ -531,27 +574,42 @@ class ReportGenerator:
             )
 
         # Complexity suggestions
-        high_complexity = code_structure.high_complexity_functions
+        high_complexity = getattr(code_structure, "high_complexity_functions", [])
         if high_complexity:
             suggestions.append(
                 f"Found {len(high_complexity)} high-complexity functions. "
                 "Consider refactoring to improve maintainability."
             )
 
-        if code_structure.average_complexity > 10.0:
+        avg_cx = getattr(code_structure, "average_complexity", 0.0)
+        try:
+            avg_cx = float(avg_cx)
+        except (TypeError, ValueError):
+            avg_cx = 0.0
+        if avg_cx > 10.0:
             suggestions.append(
-                f"Average complexity is {code_structure.average_complexity:.1f}. "
+                f"Average complexity is {avg_cx:.1f}. "
                 "Consider breaking down complex functions."
             )
 
         # Generation result suggestions
-        if generation_result.coverage_improvement < 5.0:
+        coverage_improvement = getattr(generation_result, "coverage_improvement", 0.0)
+        try:
+            coverage_improvement = float(coverage_improvement)
+        except (TypeError, ValueError):
+            coverage_improvement = 0.0
+        if coverage_improvement < 5.0:
             suggestions.append(
                 "Coverage improvement is minimal. "
                 "Consider adjusting test generation strategy or focusing on high-priority segments."
             )
 
-        if generation_result.success_rate < 80.0:
+        success_rate = getattr(generation_result, "success_rate", 100.0)
+        try:
+            success_rate = float(success_rate)
+        except (TypeError, ValueError):
+            success_rate = 100.0
+        if success_rate < 80.0:
             suggestions.append(
                 f"Test success rate is {generation_result.success_rate:.1f}%. "
                 "Review failed tests and improve test quality."

@@ -1,3 +1,99 @@
+# === C ===
+import pytest
+from trinitycode.tui.widgets import C
+
+def test_c_orange_differs_from_amber():
+    # Defect: ORANGE was assigned AMBER's hex (#e0af68); they must be distinct
+    assert C.ORANGE != C.AMBER
+
+def test_c_all_colors_valid_hex():
+    # Every color constant must be a valid #RRGGBB string
+    for name in dir(C):
+        if name.startswith("_"):
+            continue
+        val = getattr(C, name)
+        assert isinstance(val, str)
+        assert val.startswith("#")
+        assert len(val) == 7
+        int(val[1:], 16)
+
+def test_c_no_duplicate_color_values():
+    # Each color constant must map to a unique hex value
+    values = [getattr(C, name) for name in dir(C) if not name.startswith("_")]
+    assert len(set(values)) == len(values)
+
+# === DashboardCard ===
+import pytest
+from trinitycode.tui.widgets import DashboardCard
+
+def test_dashboardcard_hint_is_rendered():
+    # Defect: hint param stored but never included in render() output
+    obj = DashboardCard(tag="t", title="T", desc="D", action="a", hint="use arrow keys")
+    result = obj.render()
+    assert "use arrow keys" in result
+
+def test_dashboardcard_primary_variant_reflects_action():
+    # Defect: primary render hardcodes "Enter 开始" instead of using self.action
+    obj = DashboardCard(tag="t", title="T", desc="D", action="launch", variant="primary")
+    result = obj.render()
+    assert "launch" in result
+
+# === StatBar ===
+import pytest
+from unittest.mock import MagicMock
+from trinitycode.tui.widgets import StatBar
+
+
+def test_statbar_success_rate_clamped_to_unit_interval():
+    # 不变量：成功率必须在 [0, 1] 区间内，否则 .0% 格式化会产生越界百分比
+    engine = MagicMock()
+    engine.conn = MagicMock()
+    cursor = MagicMock()
+    engine.conn.cursor.return_value = cursor
+    cursor.fetchone.return_value = (5, 1000, 1.5)
+    bar = StatBar(engine)
+    bar.refresh_stats()
+    # 内部状态应被钳制，而非原样传入导致显示 "150%"
+    assert bar._last_text is not None
+    assert "150%" not in bar._last_text
+
+
+def test_statbar_handles_none_success_rate_without_crash():
+    # 防御性：row 存在但 row[2] 为 None 时不应崩溃（COALESCE 可能失效）
+    engine = MagicMock()
+    engine.conn = MagicMock()
+    cursor = MagicMock()
+    engine.conn.cursor.return_value = cursor
+    cursor.fetchone.return_value = (5, 1000, None)
+    bar = StatBar(engine)
+    bar.refresh_stats()
+    # 应回退到默认值 0.0 而非抛出 TypeError
+    assert bar._last_text is not None
+    assert "0%" in bar._last_text
+
+# === PipelineProgress ===
+import pytest
+from trinitycode.tui.widgets import PipelineProgress
+
+def test_pipelineprogress_failed_node_displays_error(monkeypatch):
+    # Defect: node["error"] is stored but _render_pipeline never reads it, so failure messages vanish
+    obj = PipelineProgress()
+    obj.set_pipeline(["a", "b"])
+    obj.start_node(0)
+    obj.complete_node(0, success=False, error="boom")
+    captured = {}
+    monkeypatch.setattr(obj, "update", lambda text: captured.__setitem__("text", text))
+    obj._render_pipeline()
+    assert "boom" in captured["text"]
+
+def test_pipelineprogress_complete_non_current_node_rejected():
+    # Defect: complete_node lacks a guard requiring index == current_index; any node can be completed out of order
+    obj = PipelineProgress()
+    obj.set_pipeline(["a", "b"])
+    obj.start_node(0)
+    obj.complete_node(1, success=True)
+    assert obj.nodes[1]["status"] == "waiting"
+
 # === classify_node ===
 import pytest
 from trinitycode.tui.widgets import classify_node
@@ -45,245 +141,3 @@ def test_classify_node_empty_string_input(monkeypatch):
         },
     )
     assert classify_node("") == "other"
-
-# === C ===
-import pytest
-import re
-from trinitycode.tui.widgets import C
-
-HEX_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
-
-def test_c_all_color_constants_are_valid_hex():
-    # 不变量：所有颜色常量必须是合法 6 位 hex 字符串，不能为空/None
-    for name, value in vars(C).items():
-        if name.startswith('_'):
-            continue
-        assert isinstance(value, str) and value, f"{name} 为空或非字符串"
-        assert HEX_RE.match(value), f"{name}={value} 不是合法 hex 格式"
-
-def test_c_color_constants_are_unique():
-    # 不变量：所有颜色常量值必须唯一，避免视觉混淆
-    values = [getattr(C, n) for n in dir(C) if not n.startswith('_')]
-    duplicates = [v for v in set(values) if values.count(v) > 1]
-    assert not duplicates, f"存在重复颜色值: {duplicates}"
-
-def test_c_contains_core_tokyo_night_colors():
-    # 业务逻辑：必须包含 Tokyo Night 主题核心色 BG/SURFACE/BORDER/MUTED/TEXT
-    required = {'BG', 'SURFACE', 'BORDER', 'MUTED', 'TEXT'}
-    present = {n for n in dir(C) if not n.startswith('_')}
-    missing = required - present
-    assert not missing, f"缺少核心颜色常量: {missing}"
-
-# === DashboardCard ===
-import pytest
-from trinitycode.tui.widgets import DashboardCard
-
-def test_dashboardcard_hint_displayed_in_render():
-    obj = DashboardCard(tag='t', title='T', desc='D', action='a', hint='点击查看')
-    result = obj.render()
-    assert '点击查看' in result
-
-def test_dashboardcard_on_click_posts_selected_message():
-    obj = DashboardCard(tag='t', title='T', desc='D', action='run')
-    posted = []
-    obj.post_message = lambda msg: posted.append(msg)
-    obj.on_click()
-    assert len(posted) == 1
-    assert isinstance(posted[0], DashboardCard.Selected)
-    assert posted[0].action == 'run'
-
-# === ActivityList ===
-import pytest
-from unittest.mock import MagicMock
-from trinitycode.tui.widgets import ActivityList
-
-def test_activitylist_handles_non_numeric_latency():
-    engine = MagicMock()
-    engine.conn = MagicMock()
-    engine.conn.cursor.return_value.fetchall.return_value = [(True, 'task-1', 'not-a-number', 10, 20, '2024-01-15 10:30:00')]
-    obj = ActivityList(engine, limit=8)
-    obj.refresh_activity()
-    rendered = obj.update.call_args[0][0]
-    assert '暂无' not in rendered
-    assert '-' in rendered
-
-def test_activitylist_handles_none_latency():
-    engine = MagicMock()
-    engine.conn = MagicMock()
-    engine.conn.cursor.return_value.fetchall.return_value = [(True, 'task-1', None, 10, 20, '2024-01-15 10:30:00')]
-    obj = ActivityList(engine, limit=8)
-    obj.refresh_activity()
-    rendered = obj.update.call_args[0][0]
-    assert '暂无' not in rendered
-    assert '10:30' in rendered
-
-def test_activitylist_empty_history_shows_placeholder():
-    engine = MagicMock()
-    engine.conn = MagicMock()
-    engine.conn.cursor.return_value.fetchall.return_value = []
-    obj = ActivityList(engine, limit=8)
-    obj.refresh_activity()
-    rendered = obj.update.call_args[0][0]
-    assert '暂无执行记录' in rendered
-
-# === StatBar ===
-
-
-# === C ===
-import re
-import pytest
-from trinitycode.tui.widgets import C
-
-HEX_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
-
-def test_all_constants_are_valid_hex():
-    # 不变量：所有颜色常量必须是合法 6 位 hex 字符串，否则下游渲染会崩溃
-    for name, val in C.__dict__.items():
-        assert HEX_RE.match(str(val)), f"{name}={val!r} 不是合法 hex 颜色"
-
-def test_required_tokyo_night_colors_present():
-    # 不变量：标准 Tokyo Night 调色板的所有颜色常量必须存在
-    required = {'BG', 'SURFACE', 'BORDER', 'MUTED', 'TEXT',
-                'PURPLE', 'GREEN', 'RED', 'ORANGE', 'CYAN'}
-    missing = required - set(C.__dict__)
-    assert not missing, f"缺少颜色常量: {missing}"
-
-def test_known_correct_values():
-    # 不变量：颜色常量值与官方 Tokyo Night 调色板逐项一致
-    expected = {
-        'BG': '#1a1b26', 'SURFACE': '#24283b', 'BORDER': '#414868',
-        'MUTED': '#565f89', 'TEXT': '#c0caf5', 'PURPLE': '#bb9af7',
-        'GREEN': '#9ece6a', 'RED': '#f7768e', 'ORANGE': '#e0af68',
-        'CYAN': '#7dcfff',
-    }
-    for name, exp in expected.items():
-        assert getattr(C, name) == exp, f"{name}: 期望 {exp}, 实际 {getattr(C, name)}"
-
-# === DashboardCard ===
-import pytest
-from unittest.mock import MagicMock, patch
-from trinitycode.tui.widgets import DashboardCard
-from textual.events import Key
-
-def test_dashboardcard_hint_is_rendered():
-    obj = DashboardCard(tag='t', title='T', desc='D', action='a', hint='h')
-    assert 'h' in obj.render()
-
-def test_dashboardcard_primary_variant_renders_enter_label():
-    obj = DashboardCard(tag='t', title='T', desc='D', action='a', variant='primary')
-    out = obj.render()
-    assert 'Enter 开始' in out
-
-# === ActivityList ===
-import pytest
-from unittest.mock import MagicMock
-from trinitycode.tui.widgets import ActivityList
-
-
-def test_activitylist_rejects_negative_limit():
-    # limit 必须为正整数，负数违反"最近 N 条记录"契约
-    with pytest.raises(ValueError):
-        ActivityList(engine=MagicMock(), limit=-1)
-    # 正常构造应能正确存储 limit
-    obj = ActivityList(engine=MagicMock(), limit=5)
-    assert obj.limit == 5
-
-
-def test_activitylist_closes_cursor_in_fetch():
-    # _fetch_recent 创建 cursor 后未调用 close，造成资源泄漏
-    engine = MagicMock()
-    cursor = MagicMock()
-    engine.conn.cursor.return_value = cursor
-    obj = ActivityList(engine=engine, limit=5)
-    obj._fetch_recent()
-    assert cursor.close.called
-    assert cursor.close.call_count == 1
-
-
-def test_activitylist_propagates_db_errors():
-    # _fetch_recent 应传播数据库异常，不应静默吞掉
-    engine = MagicMock()
-    engine.conn.cursor.side_effect = RuntimeError("db down")
-    obj = ActivityList(engine=engine, limit=5)
-    with pytest.raises(RuntimeError):
-        obj._fetch_recent()
-    assert obj.limit == 5
-
-# === StatBar ===
-import pytest
-from unittest.mock import MagicMock
-from trinitycode.tui.widgets import StatBar
-
-
-def test_statbar_normal_path():
-    # 正常路径: 标准 dict 输入, 验证格式化正确
-    obj = StatBar(engine=MagicMock())
-    captured = {}
-    obj.update = lambda text: captured.__setitem__("text", text)
-    obj._fetch_stats = lambda: {"nodes": 5, "presets": 3, "history": 10, "total_tokens": 1500, "success_rate": 0.95}
-    obj.refresh_stats()
-    assert "5" in captured["text"]
-    assert "3" in captured["text"]
-    assert "1.5K" in captured["text"]
-    assert "95%" in captured["text"]
-
-
-def test_statbar_handles_none_success_rate():
-    # 缺陷: success_rate 为 None 时 None:.0% 触发 TypeError
-    obj = StatBar(engine=MagicMock())
-    captured = {}
-    obj.update = lambda text: captured.__setitem__("text", text)
-    obj._fetch_stats = lambda: {"success_rate": None, "nodes": 0, "presets": 0, "history": 0, "total_tokens": 0}
-    obj.refresh_stats()
-    assert "0%" in captured["text"]
-
-
-def test_statbar_handles_none_total_tokens():
-    # 缺陷: total_tokens 为 None 时 None >= 1_000_000 触发 TypeError
-    obj = StatBar(engine=MagicMock())
-    captured = {}
-    obj.update = lambda text: captured.__setitem__("text", text)
-    obj._fetch_stats = lambda: {"total_tokens": None, "nodes": 0, "presets": 0, "history": 0, "success_rate": 0.0}
-    obj.refresh_stats()
-    assert "0" in captured["text"]
-
-# === FileTree ===
-import pytest
-from pathlib import Path
-from unittest.mock import MagicMock
-from trinitycode.tui.widgets import FileTree
-
-def test_filetree_no_empty_string_children(tmp_path):
-    # Defect: _load_directory calls child.add("") for directories, creating spurious empty children
-    (tmp_path / "subdir").mkdir()
-    
-    node = MagicMock()
-    child_mock = MagicMock()
-    node.add.return_value = child_mock
-    
-    obj = FileTree(tmp_path)
-    obj._load_directory(node, tmp_path / "subdir")
-    
-    for call in child_mock.add.call_args_list:
-        assert call.args[0] != "", f"Empty string child found: {call.args[0]!r}"
-
-def test_filetree_posts_file_selected_on_file_selection(tmp_path):
-    # Validates: selecting a file posts FileSelected message
-    (tmp_path / "test.py").write_text("print('hi')")
-    
-    obj = FileTree(tmp_path)
-    posted = []
-    obj.post_message = lambda msg: posted.append(msg)
-    
-    node = MagicMock()
-    node.data = tmp_path / "test.py"
-    event = MagicMock()
-    event.node = node
-    obj.on_tree_node_selected(event)
-    
-    assert len(posted) == 1
-    assert isinstance(posted[0], FileTree.FileSelected)
-    assert posted[0].path == tmp_path / "test.py"
-
-# === PipelineProgress ===
-

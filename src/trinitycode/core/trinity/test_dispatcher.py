@@ -45,7 +45,7 @@ TEST_FRAMEWORK = {
 class FileInfo:
     """扫描到的文件信息。"""
     path: str
-    language: str
+    language: str = "python"
     size: int = 0
     functions: list[dict] = field(default_factory=list)
     classes: list[dict] = field(default_factory=list)

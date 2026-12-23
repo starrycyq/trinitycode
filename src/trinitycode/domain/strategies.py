@@ -269,6 +269,9 @@ class StrategySelector:
             # 只允许裸 return / 单一赋值——验证逻辑（if/raise）不是简单访问器
             if not isinstance(stmt, ast.Return | ast.Assign | ast.AnnAssign):
                 return False
+            # return 含比较算子（== 等）——不是简单访问器
+            if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Compare):
+                return False
         return True
 
     def _has_side_effects(self, source_code: str) -> bool:
@@ -286,9 +289,9 @@ class StrategySelector:
             return False
 
         pattern = re.compile(
-            r"\b(open|print|write|save|delete|create|update|insert|execute|commit)\("
+            r"\b(open|print|write|save|delete|create|update|insert|execute|commit)\w*\("
             r"|\brequests\."
-            r"|\bdel\s",
+            r"|\bdel\b",
             re.IGNORECASE,
         )
         return bool(pattern.search(source_code))
@@ -310,7 +313,11 @@ class StrategySelector:
             tree = ast.parse(source_code)
         except (SyntaxError, ValueError):
             return False
-        return any(isinstance(node, ast.Try) for node in ast.walk(tree))
+        try_star = getattr(ast, "TryStar", None)
+        return any(
+            isinstance(node, ast.Try) or (try_star is not None and isinstance(node, try_star))
+            for node in ast.walk(tree)
+        )
 
 
 class StrategyAnalyzer:

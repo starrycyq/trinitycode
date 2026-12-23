@@ -182,8 +182,9 @@ class CodeSegment:
 
     @property
     def is_fully_covered(self) -> bool:
-        """Check if segment is fully covered——missing_lines/missing_branches 非空或覆盖率不足不算全覆。"""
-        return not self.missing_lines and not self.missing_branches and self.coverage_percentage >= 100.0
+        """Check if segment is fully covered——范围内 missing_lines/missing_branches 非空或覆盖率不足不算全覆。"""
+        in_range_missing = {l for l in self.missing_lines if self.start_line <= l <= self.end_line}
+        return not in_range_missing and not self.missing_branches and self.coverage_percentage >= 100.0
 
     def get_excerpt(self, context_lines: int = 5) -> str:
         """Get code snippet for prompt."""

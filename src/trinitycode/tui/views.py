@@ -299,13 +299,23 @@ class WorkflowView(Container):
                 content = f"[{C.RED}]读取失败: 文件不存在: {path}[/]"
                 self.query_one("#file-info-content", Static).update(content)
                 return False
+            if path.is_dir():
+                content = f"[{C.RED}]不是文件: {path}（目录不可作为源文件）[/]"
+                self.query_one("#file-info-content", Static).update(content)
+                return False
             size = path.stat().st_size
             lines: int | None = None
             try:
                 with open(path, "r", encoding="utf-8", errors="ignore") as f:
                     lines = sum(1 for _ in f)
             except Exception:
-                pass  # 不可读——行数显示 N/A（不是误导性的 0）
+                # 不可读——返回 False（不是误导性的 N/A 成功）
+                content = f"[{C.RED}]读取失败: 文件不可读: {path}[/]"
+                try:
+                    self.query_one("#file-info-content", Static).update(content)
+                except Exception:
+                    pass
+                return False
             lines_str = str(lines) if lines is not None else "N/A"
             # 大小格式化：B/KB/MB
             if size < 1024:
@@ -416,10 +426,18 @@ class WorkflowView(Container):
     def go_to_step(self, step: int) -> None:
         if not isinstance(step, int) or isinstance(step, bool):
             return  # 非整数（float 等）——拒绝，状态不变
-        if 1 <= step <= 3 and step != self.current_step:  # 不重复发事件
-            self.current_step = step
-            self._update_step_display()
-            self.post_message(self.StepChanged(step))
+        if not (1 <= step <= 3):
+            return
+        # 前置条件不满足时夹到最高可达步骤（不整个拒绝——跳到能做的那步）
+        if step >= 2 and not self.selected_file:
+            step = 1
+        if step >= 3 and not self.selected_preset:
+            step = 2
+        if step == self.current_step:
+            return  # 不重复发事件
+        self.current_step = step
+        self._update_step_display()
+        self.post_message(self.StepChanged(step))
 
     def next_step(self) -> None:
         if self.current_step >= 3:
@@ -438,23 +456,24 @@ class WorkflowView(Container):
 
     def on_file_tree_file_selected(self, event: FileTree.FileSelected) -> None:
         if event.path is None:
-            return  # 拒绝 None 路径——不更新状态
+            self.selected_file = None  # 选中 None——清除已选文件
+            return
         path = Path(event.path)
-        self.selected_file = path  # 先更新状态
         info_ok = True
         try:
             info_ok = self._update_file_info(path)
         except Exception:
-            info_ok = False  # 文件信息失败（含未挂载）——状态已更新，不崩
-        if not info_ok:
-            return  # 文件不存在/不可读——不推进步骤
-        if self.current_step == 1:
-            self.next_step()
-        elif self.current_step == 2:
-            try:
-                self._update_step_display()
-            except Exception:
-                pass  # 未挂载——不崩
+            info_ok = False  # 文件信息失败——状态不更新，不崩
+        if info_ok:
+            self.selected_file = path  # 文件信息成功才更新状态（失败不设置）
+            if self.current_step == 1:
+                self.next_step()
+            elif self.current_step == 2:
+                try:
+                    self._update_step_display()
+                except Exception:
+                    pass  # 未挂载——不崩
+        # 文件不存在/不可读——不推进步骤，selected_file 保持原状
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if event.list_view.id == "preset-select-list":
@@ -476,9 +495,18 @@ class WorkflowView(Container):
         self.current_step = 1
         self.selected_file = None
         self.selected_preset = None
-        self._update_step_display()
-        self.get_pipeline().reset()
-        self.get_workflow_log().clear()
+        try:
+            self._update_step_display()
+        except Exception:
+            pass  # 未挂载——不崩
+        try:
+            self.get_pipeline().reset()
+        except Exception:
+            pass  # 未挂载——不崩
+        try:
+            self.get_workflow_log().clear()
+        except Exception:
+            pass  # 未挂载——不崩
 
 
 # =============================================================================

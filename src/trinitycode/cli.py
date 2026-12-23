@@ -1292,9 +1292,9 @@ def commands() -> None:
 
 
 @main.command(name="help")
-@click.argument("command_name", type=click.Choice(["audit", "check", "verify", "structure", "report", "status", "run", "init", "config", "detect", "presets", "attach", "inspect", "node", "nodes", "preset", "commands"]))
-def show_help(command_name: str) -> None:
-    """查看某命令的用法。"""
+@click.argument("command_name", type=str)
+def show_help(command_name: str) -> str:
+    """查看某命令的用法——返回帮助文本（直接调用可拿到返回值）。"""
     help_texts = {
         "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N] [--budget T] [--skip-covered]\n  --diff 只审未审变化 / --chain 链路审查 / 单函数快审 / 文件 / 模块批量 /\n  无参=账本驱动增量推进；--budget token 预算上限；--skip-covered 跳过套件已覆盖文件",
         "check": "审计代码：trinitycode check <project_path> [--depth quick|full] [--timeout SECONDS] [--max-tokens N] [--api-key KEY] [--json]\n  找 bug + 写暴露 bug 的测试 + 修 bug",
@@ -1316,7 +1316,9 @@ def show_help(command_name: str) -> None:
     }
     # 归一化——大小写不敏感 + strip 空白（"AUDIT"/" audit " 均匹配 "audit"）
     key = command_name.strip().lower() if isinstance(command_name, str) else ""
-    click.echo(help_texts.get(key, "未知命令"))
+    result = help_texts.get(key, "未知命令")
+    click.echo(result)
+    return result
 
 
 if __name__ == "__main__":
