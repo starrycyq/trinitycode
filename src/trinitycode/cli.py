@@ -738,6 +738,15 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
     from dotenv import load_dotenv
     load_dotenv()
 
+    def _read_ledger(pp: Path) -> list[dict]:
+        """读账本——返回所有记录（查套件覆盖状态用）。"""
+        import json
+        from pathlib import Path as _P
+        lp = _P(pp) / ".trinitycode" / "ledger.jsonl"
+        if not lp.exists():
+            return []
+        return [json.loads(l) for l in lp.read_text(encoding="utf-8").strip().split("\n") if l.strip()]
+
     # 基线自动建立/更新（幂等、秒级、零 LLM）——工具记忆的"现状表"
     inv = refresh_inventory(project_path)
     if inv.get("first_time"):
@@ -950,6 +959,32 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
             inv["inventory"]["coverage"] = cov_after
             save_inventory(project_path, inv["inventory"])
 
+    # 套件覆盖落账——常规测试套件覆盖的文件记 suite_covered（工具没审但套件覆盖了）
+    # 这样 status 能看到完整覆盖状态（工具审 + 套件覆盖），不用猜
+    existing = inv.get("inventory", {}).get("existing_tests") or {}
+    if existing:
+        from trinitycode.core.trinity.ledger import object_hash as file_hash
+        suite_count = 0
+        for f, tests in existing.items():
+            f_norm = f.replace("\\", "/")
+            # 只记套件覆盖但工具没审的文件（工具审的已有 done 记录）
+            has_audit = any(
+                r.get("file") == f_norm and r.get("status") == "done"
+                for r in _read_ledger(project_path)
+            )
+            if not has_audit and tests:
+                append_record(project_path, {
+                    "unit_id": f"{f_norm}::*",
+                    "file": f_norm,
+                    "object": "*",
+                    "source_hash": file_hash(f_norm),
+                    "status": "suite_covered",
+                    "tests": tests,
+                })
+                suite_count += 1
+        if suite_count:
+            click.echo(f"  套件覆盖落账: {suite_count} 个文件（工具没审但套件覆盖了）")
+
     if budget_stopped:
         click.echo(f"\n预算停止: {done_count} 个单元落账本——trinitycode status 查看进度")
     else:
@@ -1095,6 +1130,16 @@ def status(project_path: Path) -> None:
         click.echo(f"  单元总数: {total_units}")
         click.echo(f"  已审完成: {s['units_done']}")
         click.echo(f"  待审:     {pending_units}")
+        # 套件覆盖落账——账本里 suite_covered 记录数（工具没审但套件覆盖）
+        suite_covered_files = set()
+        for r in load_ledger(project_path):
+            if r.get("status") == "suite_covered":
+                suite_covered_files.add(r.get("file", ""))
+        if suite_covered_files:
+            click.echo(
+                f"  套件覆盖（工具没审但套件覆盖）: {len(suite_covered_files)} 个文件"
+                f"（账本 suite_covered 记录）"
+            )
         # 已有测试覆盖——初始化结果要体现项目常规套件（不是从零开始）
         existing = inv.get("inventory", {}).get("existing_tests") or {}
         if existing:
