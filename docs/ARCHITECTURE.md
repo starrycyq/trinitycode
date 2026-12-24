@@ -26,10 +26,6 @@
                                                tests/ 或同目录（持久化）
 ```
 
-另有一条与审计无关的工程能力：`store.py`（DB/模板/预设读取）+ `workflow.py`
-（节点/预设 LLM 工作流，供 CLI 的 inspect / nodes / node / preset 命令）。
-测试生成不走这条链路。
-
 ## 审计流程新架构：audit_flow（映射表引擎）
 
 核心思想：**项目本质是"提示词组装拼接器"——流程 = 数据 + 一份固定编排。**
@@ -169,17 +165,6 @@ Python 走分类器完整判断；其他语言没有 mock（patch 是 Python 概
   非 Python 语言查括号配平/测试标记/强断言/占位符，类型正确性交给执行器编译阶段
 - **导出可见性**：集成测试只能访问导出符号（Rust pub / TS export / Go 大写 / Zig pub），
   扫描层记录 is_public，调度层对非导出函数的处理在 prompt 中说明
-
-## 工程层：store.py + workflow.py（与审计无关）
-
-原 engine_v2.py（3200+ 行）里的工程能力拆出，测试生成编排主体已删除：
-
-| 模块 | 职责 | 使用方 |
-|------|------|--------|
-| store.py `ProjectStore` | sqlite schema、templates/steps/presets/atoms 读取、节点/预设规格 | CLI inspect / nodes / preset；workflow |
-| workflow.py `TrinityEngine(ProjectStore)` | 节点/预设的 LLM 工作流执行（prompt 渲染 → LLM → 校验修复）、`ValidatorRepairer` | CLI node / preset、示例 |
-
-审计路径（audit_runner → audit_flow）不再引用其中任何代码。
 
 ## 报告层：audit_report.py + structure_report.py（交付物）
 

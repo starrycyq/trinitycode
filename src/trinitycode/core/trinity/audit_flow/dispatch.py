@@ -241,6 +241,20 @@ async def audit_one(
             skipped=True, skip_reason=f"没有对应策略映射: {strategy}",
         )
 
+    # 入口单元（click 命令等胶水代码）剔除——无业务逻辑，函数级测试无从下手；
+    # 正确测试是用户通过真实入口写的 e2e（测行为不测管道）。放在风险预过滤之前
+    # （入口单元不参与风险评估——它没有可评估的业务逻辑）。剔除后为空 → 整文件跳过
+    if spec.obj_kind == "function" and info.functions:
+        from trinitycode.core.trinity.audit_flow.units.info import is_entry_unit
+        kept = [f for f in info.functions if not is_entry_unit(f)]
+        if kept:
+            info = replace(info, functions=kept)
+        else:
+            return TestReport(
+                file=info.path, language=info.language, strategy=strategy,
+                skipped=True, skip_reason="入口单元（CLI 命令等胶水代码）——无业务逻辑，e2e 责任在用户",
+            )
+
     filtered = info
     if not skip_prefilter:
         filtered = await prefilter_low_risk(info, strategy)

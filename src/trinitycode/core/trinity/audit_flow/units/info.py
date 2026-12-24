@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 from trinitycode.core.trinity.test_dispatcher import FileInfo
@@ -277,6 +278,19 @@ def extract_classes(code: str, info: FileInfo) -> list[dict]:
             "docstring": c.get("docstring", ""),  # scan_file 的 docstring 信息
         })
     return classes
+
+
+def is_entry_unit(func: dict) -> bool:
+    """入口/胶水单元识别——CLI 命令处理器（click 装饰器包裹）。
+
+    入口单元无业务逻辑（纯参数绑定+转发），函数级测试无从下手：
+    正确测试是通过真实入口的 e2e（测行为不测管道）——责任在用户，
+    工具识别后跳过，不烧 LLM 生成注定被剔除的测试。
+    """
+    src = func.get("source") or ""
+    if not src:
+        return False
+    return bool(re.search(r"@click\.|\b@[\w.]+\.command\b", src))
 
 
 NESTED_FUNCTION_NOTE = (

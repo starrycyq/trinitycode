@@ -97,7 +97,7 @@ class TestAuditPipelineEndToEnd:
         if info is not None:
             with patch(
                 "trinitycode.core.trinity.audit_flow.units.execute.run_tests",
-                new=AsyncMock(return_value={"passed": 0, "failed": 0, "error": ""}),
+                new=MagicMock(return_value={"passed": 0, "failed": 0, "error": ""}),
             ):
                 report = asyncio.run(
                     audit_one(info=info, llm_adapter=mock_llm_adapter, max_tokens=4000)
@@ -105,7 +105,7 @@ class TestAuditPipelineEndToEnd:
             assert report is not None
 
     def test_audit_empty_source_file(self, tmp_path: Path, mock_llm_adapter):
-        """空源文件——审计不崩，无对象可测。"""
+        """空源文件——审计不崩，走 data 策略把整个文件当一个数据对象审。"""
         f = tmp_path / "empty.py"
         f.write_text("", encoding="utf-8")
 
@@ -115,9 +115,11 @@ class TestAuditPipelineEndToEnd:
 
         with patch(
             "trinitycode.core.trinity.audit_flow.units.execute.run_tests",
-            new=AsyncMock(return_value={"passed": 0, "failed": 0, "error": ""}),
+            new=MagicMock(return_value={"passed": 0, "failed": 0, "error": ""}),
         ):
             report = asyncio.run(
                 audit_one(info=info, llm_adapter=mock_llm_adapter, max_tokens=4000)
             )
-        assert report.functions_tested == 0
+        # data 策略：无函数/类时整个文件作为一个数据对象——审 1 个对象不崩即通过
+        assert report.functions_tested == 1
+        assert report.error == ""

@@ -63,6 +63,7 @@ class NamingConvention(str, Enum):
 
 
 class TestPattern(str, Enum):
+    __test__ = False  # pytest 收集抑制：数据类非测试
     """Test patterns."""
 
     PYTEST = "pytest"
@@ -380,6 +381,7 @@ class CoverageReport:
 
 @dataclass
 class TestResult:
+    __test__ = False  # pytest 收集抑制：数据类非测试
     """Result of test generation."""
 
     test_file: str
@@ -699,6 +701,7 @@ class ComplexityMetrics:
 
 @dataclass
 class TestStrategy:
+    __test__ = False  # pytest 收集抑制：数据类非测试
     """Test generation strategy for a code segment."""
 
     strategy_type: StrategyType

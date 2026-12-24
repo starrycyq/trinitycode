@@ -39,11 +39,16 @@ def main(ctx: click.Context) -> None:
         run_tui()
 @main.command()
 @click.option("--advanced", is_flag=True, help="Use advanced configuration wizard")
-def init(advanced: bool) -> None:
+@click.argument("project_path", required=False, type=click.Path(exists=True, path_type=Path))
+def init(advanced: bool, project_path: Path | None) -> None:
     """Initialize TrinityCode configuration with interactive wizard.
 
     By default, uses simplified 3-step wizard for quick setup.
     Use --advanced for detailed configuration options.
+
+    可选 PROJECT_PATH：初始化后看项目的测试套件——套件就是「已审」基线
+    （用户北极星指标是套件覆盖率）：无套件 → 告知 audit 从零生成；
+    有套件 → 落覆盖率基线，audit 聚焦未覆盖文件。
     """
     if advanced:
         wizard = ConfigWizard()
@@ -51,6 +56,25 @@ def init(advanced: bool) -> None:
     else:
         wizard = SimpleConfigWizard()
         wizard.run()
+
+    # 初始化后看项目测试套件——套件视作「已审」基线（覆盖率目标）
+    if project_path is not None:
+        from trinitycode.core.trinity.inventory import refresh as refresh_inventory
+
+        inv = refresh_inventory(project_path)
+        existing = inv.get("inventory", {}).get("existing_tests") or {}
+        if not existing:
+            click.echo("\n未检测到测试套件——audit 将从零生成测试（产物落在项目 tests/）")
+        else:
+            cov = _ensure_coverage_baseline(project_path, inv).get("inventory", {}).get("coverage") or {}
+            if cov.get("total_pct") is not None:
+                click.echo(
+                    f"\n套件基线: {cov['total_pct']:.1f}%"
+                    f"（{cov.get('files_measured', 0)} 文件被测）——视作已审，"
+                    f"audit 聚焦未覆盖文件"
+                )
+            else:
+                click.echo(f"\n检测到测试套件（{len(existing)} 个文件有测试）——audit 将聚焦未覆盖文件")
 
 
 @main.command()
@@ -185,390 +209,6 @@ async def _run_run(test_file: Path, source: Path | None, settings: Settings) -> 
     click.echo(f"{'=' * 60}")
     if result.returncode != 0:
         sys.exit(result.returncode)
-@main.command()
-@click.argument("target_path", type=click.Path(path_type=Path), default=".")
-@click.option("--force", "-f", is_flag=True, help="Overwrite existing .trinitycode directory")
-def attach(target_path: Path, force: bool) -> None:
-    """Attach TrinityCode to a project.
-
-    Creates .trinitycode directory in the target project with:
-    - trinity.db (copied from template)
-    - config.json (API configuration)
-    - output/ (generated files)
-
-    Example:
-      trinitycode attach                    # Attach to current directory
-      trinitycode attach D:/projects/my-app # Attach to specific project
-    """
-    import json
-    import shutil
-    from datetime import datetime
-
-    target_path = target_path.resolve()
-    trinitycode_dir = target_path / ".trinitycode"
-
-    # 模板数据库路径
-    package_template = Path(__file__).parent.parent.parent / ".trinitycode" / "trinity.db"
-
-    # Check if already exists
-    if trinitycode_dir.exists() and not force:
-        click.echo(f"Error: {trinitycode_dir} already exists. Use --force to overwrite.")
-        raise click.Abort()
-
-    # Create directory structure
-    click.echo(f"Attaching TrinityCode to: {target_path}")
-
-    trinitycode_dir.mkdir(parents=True, exist_ok=True)
-    (trinitycode_dir / "output").mkdir(exist_ok=True)
-    (trinitycode_dir / "inspections").mkdir(exist_ok=True)
-
-    # Copy template database
-    if package_template.exists():
-        shutil.copy(package_template, trinitycode_dir / "trinity.db")
-        click.echo("  ✓ Created trinity.db")
-    else:
-        click.echo(f"  ⚠ Template database not found at {package_template}")
-        click.echo(f"  Please copy trinity.db manually to {trinitycode_dir}")
-
-    # Create config.json（不内置供应商——用户自行配置 api_url + api_key + model）
-    config = {
-        "target_path": str(target_path),
-        "created_at": datetime.now().isoformat(),
-    }
-    with open(trinitycode_dir / "config.json", "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2, ensure_ascii=False)
-    click.echo("  ✓ Created config.json")
-
-    click.echo("\nTrinityCode attached successfully!")
-    click.echo("\nNext steps:")
-    click.echo(f"  1. Edit {trinitycode_dir}/config.json to configure API")
-    click.echo("  2. Run 'trinitycode inspect' to check system status")
-
-
-@main.command("inspect")
-def inspect_system() -> None:
-    """Run system inspection.
-
-    Checks database, nodes, presets, and templates.
-
-    Example:
-      trinitycode inspect
-    """
-    click.echo("Running inspection...")
-
-    try:
-        from trinitycode.core.trinity.workflow import TrinityEngine
-
-        # 检查数据库
-        db_path = Path(".trinitycode/trinity.db")
-        if not db_path.exists():
-            click.echo("Error: TrinityCode database not found.")
-            click.echo("Please run 'trinitycode attach' first.")
-            raise click.Abort()
-
-        engine = TrinityEngine(db_path=str(db_path), auto_inspect=False)
-        engine.connect()
-        click.echo(f"\n{'=' * 60}")
-        click.echo("System Inspection")
-        click.echo(f"{'=' * 60}")
-        click.echo("Status: PASSED (database connected)")
-        click.echo(f"  Database: {db_path}")
-        click.echo(f"  Nodes: {len(engine.list_nodes())}")
-        click.echo(f"  Presets: {len(engine.list_presets())}")
-        click.echo(f"{'=' * 60}\n")
-        engine.close()
-    except ImportError as e:
-        click.echo(f"Import error: {e}", err=True)
-        raise click.Abort()
-    except Exception as e:
-        click.echo(f"Inspection failed: {e}", err=True)
-        raise click.Abort()
-
-
-@main.command()
-@click.argument("preset_id")
-@click.option("--source", type=click.Path(path_type=Path), required=True, help="Source path")
-@click.option("--output", type=click.Path(path_type=Path), default=None, help="Output path")
-def preset(preset_id: str, source: Path, output: Path | None) -> None:
-    """Run a preset workflow.
-
-    PRESET_ID: The preset to run (e.g., preset_unit_test, preset_code_review)
-
-    Example:
-      trinitycode preset preset_unit_test --source ./src
-      trinitycode preset preset_architecture --source ./
-    """
-    from trinitycode.core.trinity.workflow import TrinityEngine
-
-    db_path = Path(".trinitycode/trinity.db")
-
-    click.echo(f"Running preset: {preset_id}")
-    click.echo(f"Source: {source}")
-
-    engine = TrinityEngine(db_path=str(db_path))
-
-    # Check if preset exists
-    preset_config = engine.get_preset(preset_id)
-    if not preset_config:
-        click.echo(f"Error: Preset '{preset_id}' not found")
-        click.echo("\nAvailable presets:")
-        for p_id in engine.list_presets():
-            click.echo(f"  - {p_id}")
-        raise click.Abort()
-
-    click.echo(f"\nPreset: {preset_config['name']}")
-    click.echo(f"Nodes: {len(preset_config['pipeline'])}")
-
-    click.echo("\nPipeline:")
-    for i, step in enumerate(preset_config['pipeline'], 1):
-        node_id = step.get('node', '?')
-        click.echo(f"  {i}. {node_id}")
-
-    if output is None:
-        output = Path(".trinitycode/output")
-
-    click.echo(f"\nOutput: {output}")
-    click.echo("\nNote: Actual execution requires LLM API configuration.")
-
-    engine.close()
-
-
-@main.command()
-@click.option(
-    "--api-url",
-    type=str,
-    default="",
-    help="OpenAI 兼容接口地址（用户自行配置）",
-)
-@click.option(
-    "--api-key",
-    type=str,
-    default="",
-    help="API Key（从环境变量或 .env 加载）",
-)
-@click.option(
-    "--model",
-    type=str,
-    default="",
-    help="模型名（用户自行配置）",
-)
-@click.option(
-    "--project",
-    "-p",
-    type=click.Path(path_type=Path),
-    default=".",
-    help="Project path",
-)
-def chat(api_url: str, api_key: str, model: str, project: Path) -> None:
-    """Start interactive AI chat session.
-
-    不内置任何供应商——用户自行配置 api_url + api_key + model。
-    优先级：--api-key > 环境变量 > .trinitycode/config.json
-
-    Examples:
-      trinitycode chat --api-url https://api.example.com/v1/chat/completions --api-key sk-xxx --model gpt-4
-      trinitycode chat -p ./my-project
-    """
-    import os
-    from dotenv import load_dotenv
-    load_dotenv()
-
-    # 检查数据库
-    db_path = project / ".trinitycode" / "trinity.db"
-    if not db_path.exists():
-        db_path = Path(".trinitycode/trinity.db")
-
-    if not db_path.exists():
-        click.echo("Error: TrinityCode database not found.")
-        click.echo("\nPlease run 'trinitycode attach' first to initialize the project.")
-        raise click.Abort()
-
-    # API key 优先级：--api-key > 环境变量 > config.json
-    if not api_key:
-        api_key = (
-            os.environ.get("GLM5_API_KEY")
-            or os.environ.get("DASHSCOPE_API_KEY")
-            or os.environ.get("DEEPSEEK_API_KEY")
-            or ""
-        )
-    if not api_url:
-        from trinitycode.core.trinity.audit_runner import load_config
-        cfg = load_config(project)
-        if cfg:
-            api_url = cfg.get("api_url", "")
-            api_key = api_key or cfg.get("api_key", "")
-            model = model or cfg.get("model", "")
-
-    # 启动会话
-    try:
-        click.echo("\n" + "=" * 60)
-        click.echo("TrinityCode AI Assistant")
-        click.echo("=" * 60)
-        if api_url:
-            click.echo(f"API: {api_url}")
-        if model:
-            click.echo(f"Model: {model}")
-        click.echo(f"Project: {project}")
-        click.echo("\nType your message and press Enter. Ctrl+C to exit.")
-        click.echo("=" * 60 + "\n")
-        click.echo("Note: Interactive chat requires API configuration.")
-        click.echo("Use 'trinitycode check <project>' for audit-driven testing.")
-    except KeyboardInterrupt:
-        click.echo("\n\nGoodbye!")
-
-
-
-@main.command()
-@click.argument("node_id")
-@click.option("--input", "-i", "input_json", type=str, help="Input JSON data")
-@click.option("--file", "-f", "input_file", type=click.Path(exists=True, path_type=Path), help="Input JSON file")
-def node(node_id: str, input_json: str | None, input_file: Path | None) -> None:
-    """Execute a single node.
-
-    NODE_ID: The node to execute (e.g., node_function_analyzer)
-
-    Examples:
-      trinitycode node node_function_analyzer -i '{"source_code": "...", "function_name": "foo"}'
-      trinitycode node node_ast_analyzer -f input.json
-    """
-    import asyncio
-    import json as json_module
-    
-    from trinitycode.core.trinity.workflow import TrinityEngine
-    
-    db_path = Path(".trinitycode/trinity.db")
-    
-    if not db_path.exists():
-        click.echo("Error: TrinityCode database not found.")
-        click.echo("Please run 'trinitycode attach' first.")
-        raise click.Abort()
-    
-    # 解析输入
-    input_data = {}
-    if input_json:
-        try:
-            input_data = json_module.loads(input_json)
-        except json_module.JSONDecodeError as e:
-            click.echo(f"Error: Invalid JSON input: {e}")
-            raise click.Abort()
-    elif input_file:
-        try:
-            with open(input_file, "r", encoding="utf-8") as f:
-                input_data = json_module.load(f)
-        except FileNotFoundError:
-            click.echo(f"Error: File not found: {input_file}")
-            raise click.Abort()
-        except PermissionError:
-            click.echo(f"Error: Permission denied: {input_file}")
-            raise click.Abort()
-        except json_module.JSONDecodeError as e:
-            click.echo(f"Error: Invalid JSON in file: {e}")
-            raise click.Abort()
-        except OSError as e:
-            click.echo(f"Error reading file: {e}")
-            raise click.Abort()
-    
-    # 执行
-    click.echo(f"Executing node: {node_id}")
-    
-    engine = TrinityEngine(db_path=str(db_path))
-    
-    try:
-        # 检查节点
-        node_config = engine.get_node(node_id)
-        if not node_config:
-            click.echo(f"Error: Node '{node_id}' not found")
-            click.echo("\nAvailable nodes:")
-            for n_id in engine.list_nodes()[:20]:
-                click.echo(f"  - {n_id}")
-            raise click.Abort()
-        
-        node_name = node_config.get('name', node_id)
-        click.echo(f"Node: {node_name}")
-        
-        # 显示节点输入要求
-        node_spec = engine.get_node_spec(node_id)
-        if node_spec:
-            required = node_spec.get('required_inputs', [])
-            optional = node_spec.get('optional_inputs', [])
-            var_descs = node_spec.get('var_descriptions', {})
-            
-            if required or optional:
-                click.echo("\nInput requirements:")
-                if required:
-                    click.echo("  Required:")
-                    for var in required:
-                        desc = var_descs.get(var, '')
-                        click.echo(f"    - {var}: {desc}" if desc else f"    - {var}")
-                if optional:
-                    click.echo("  Optional:")
-                    for var in optional:
-                        desc = var_descs.get(var, '')
-                        click.echo(f"    - {var}: {desc}" if desc else f"    - {var}")
-        
-        # 显示实际输入
-        if input_data:
-            click.echo(f"\nProvided inputs: {list(input_data.keys())}")
-        
-        # 执行
-        result = asyncio.run(engine.execute_node(node_id, input_data))
-        
-        # 输出结果
-        click.echo(f"\n{'=' * 60}")
-        click.echo("Result")
-        click.echo(f"{'=' * 60}")
-        
-        if result.success:
-            output = result.output
-            if isinstance(output, dict):
-                click.echo(json_module.dumps(output, ensure_ascii=False, indent=2))
-            else:
-                click.echo(str(output))
-        else:
-            click.echo(f"Error: {result.error}")
-        
-        click.echo(f"\nLatency: {result.latency_ms:.0f}ms")
-        click.echo(f"Tokens: {result.tokens_used}")
-        
-    finally:
-        engine.close()
-
-
-@main.command()
-def nodes() -> None:
-    """List all available nodes."""
-    from trinitycode.core.trinity.workflow import TrinityEngine
-    
-    db_path = Path(".trinitycode/trinity.db")
-    
-    if not db_path.exists():
-        click.echo("Error: TrinityCode database not found.")
-        raise click.Abort()
-    
-    engine = TrinityEngine(db_path=str(db_path))
-    
-    try:
-        node_ids = engine.list_nodes()
-        
-        click.echo(f"\n{'=' * 60}")
-        click.echo(f"Available Nodes ({len(node_ids)})")
-        click.echo(f"{'=' * 60}")
-        
-        for node_id in node_ids:
-            node = engine.get_node(node_id)
-            if node:
-                name = node.get("name", "")
-                desc = node.get("description", "")[:50]
-                click.echo(f"\n{node_id}:")
-                if name:
-                    click.echo(f"  Name: {name}")
-                if desc:
-                    click.echo(f"  Description: {desc}...")
-        
-        click.echo(f"\n{'=' * 60}\n")
-        
-    finally:
-        engine.close()
 
 
 @main.command()
@@ -582,7 +222,7 @@ def nodes() -> None:
 @click.option("--timeout", "-t", "file_timeout", type=int, default=600, help="单文件审计超时（秒），超时跳过继续")
 @click.option("--max-tokens", type=int, default=16000, help="LLM 最大 token 数（推理模型思考+代码，16000 起步）")
 @click.option("--thinking-budget", type=int, default=8000, help="推理预算（审计要推理——保留思考但限长度；0=不限制/关思考）")
-@click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度：quick 快扫 / standard 标准 / deep 穷尽")
+@click.option("--intensity", type=click.Choice(["quick", "standard", "deep", "coverage"]), default="standard", help="审计强度：quick 快扫 / standard 标准 / deep 穷尽 / coverage 覆盖率优先（超大函数分块逐块审）")
 @click.option("--resume", is_flag=True, help="从 checkpoint 恢复（跳过已审计的文件）")
 def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: str, model: str, output_json: bool, file_timeout: int, max_tokens: int, thinking_budget: int, intensity: str, resume: bool) -> None:
     """审计代码：找 bug + 写暴露 bug 的测试 + 修 bug。
@@ -604,15 +244,17 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
     from dotenv import load_dotenv
     load_dotenv()
 
-    # API key 优先级：--api-key > 环境变量 > .trinitycode/config.json
-    import os
+    # API key 优先级：--api-key > 环境变量（统一入口见 Settings.api_key）
     if not api_key:
-        api_key = (
-            os.environ.get("GLM5_API_KEY")
-            or os.environ.get("DASHSCOPE_API_KEY")
-            or os.environ.get("DEEPSEEK_API_KEY")
-            or ""
+        from trinitycode.config.settings import Settings
+        api_key = Settings().api_key
+    if not api_key or not api_url:
+        click.echo(
+            "未提供完整的 API 配置（key/接口地址）——先跑 trinitycode init 配置，"
+            "或 export TRINITYCODE_API_KEY / TRINITYCODE_API_URL",
+            err=True,
         )
+        sys.exit(1)
 
     # 扫描项目概况（展示用）
     click.echo(f"扫描项目: {project_path}")
@@ -698,16 +340,17 @@ def check(project_path: Path, depth: str, no_fix: bool, api_key: str, api_url: s
 @click.option("--dry", "dry_", is_flag=True, help="只解析范围显示将审什么，零 LLM 调用（不烧 token）")
 @click.option("--limit", type=int, default=0, help="最多推进 N 个单元（0=不限——推进到清空待审）")
 @click.option("--budget", "budget_", type=int, default=0, help="token 预算上限（本轮已花费达到即停止推进；0=不限）")
-@click.option("--skip-covered", "skip_covered_", is_flag=True, help="跳过套件已覆盖文件的待审单元（视作套件已审——注意：套件通过≠无 bug，settings.py 30 测试仍被抓出 4 个真 bug）")
+@click.option("--skip-covered", "skip_covered_", is_flag=True, default=True, help="增量推进时默认跳过套件已覆盖文件（视作套件已审——覆盖率目标）")
+@click.option("--audit-covered", "audit_covered_", is_flag=True, help="反向开关：连套件已覆盖文件也审（默认跳过——套件通过≠无 bug，settings.py 30 测试仍被抓出 4 个真 bug）")
 @click.option("--api-key", "-k", type=str, help="API Key")
 @click.option("--api-url", type=str, help="接口地址（OpenAI 兼容格式）")
 @click.option("--model", type=str, help="模型名")
 @click.option("--max-tokens", type=int, default=16000, help="LLM 最大 token 数")
 @click.option("--thinking-budget", type=int, default=8000, help="推理预算（0=不限制/关思考）")
-@click.option("--intensity", type=click.Choice(["quick", "standard", "deep"]), default="standard", help="审计强度")
+@click.option("--intensity", type=click.Choice(["quick", "standard", "deep", "coverage"]), default="standard", help="审计强度：quick 快扫 / standard 标准 / deep 穷尽 / coverage 覆盖率优先（超大函数分块逐块审）")
 def audit(project_path: Path, file_: Path | None, function_: str | None, module: Path | None,
           diff_: bool, chain_: bool, dry_: bool, limit: int, budget_: int, skip_covered_: bool,
-          api_key: str, api_url: str, model: str,
+          audit_covered_: bool, api_key: str, api_url: str, model: str,
           max_tokens: int, thinking_budget: int, intensity: str) -> None:
     """范围化审计：diff 快审 / 单函数 / 链路审查 / 指定文件 / 指定模块 / 增量推进（账本驱动）。
 
@@ -716,7 +359,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
     无选项 = 增量推进：只审账本里没有的 / 源码变了的 / 出错的单元。
 
     用法：
-      trinitycode audit                          # 增量推进全部待审单元
+      trinitycode audit                          # 增量推进：默认跳过套件已覆盖文件（覆盖率目标）
       trinitycode audit --diff                   # 只审未审过的变化/新增（基线对比，不依赖 git）
       trinitycode audit --diff --dry             # 看看 --diff 会审什么，零 token
       trinitycode audit --file src/x.py          # 指定文件
@@ -725,7 +368,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
       trinitycode audit --module src/core        # 模块批量
       trinitycode audit --limit 5                # 只推进 5 个单元（预算节奏控制）
       trinitycode audit --budget 50000          # token 预算上限——达到即停（预算有限）
-      trinitycode audit --skip-covered          # 跳过套件已覆盖文件（视作套件已审——注意套件通过≠无 bug）
+      trinitycode audit --audit-covered        # 反向：连套件已覆盖文件也审（找 bug 用）
     """
     import asyncio
     import os
@@ -737,6 +380,17 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
     from dotenv import load_dotenv
     load_dotenv()
+
+    # --file 点名文件不存在——明确报错（用户敲错路径不能静默跳过——
+    # 静默跳过只留一行日志警告，用户看到的是「没有待审单元」的困惑）
+    if file_ is not None:
+        resolved = file_ if file_.is_absolute() else project_path / file_
+        if not resolved.exists():
+            click.echo(f"Error: 文件不存在: {file_}", err=True)
+            sys.exit(1)
+
+    # --audit-covered 反向开关：连套件已覆盖文件也审（默认跳过——覆盖率目标）
+    skip_covered_ = skip_covered_ and not audit_covered_
 
     def _read_ledger(pp: Path) -> list[dict]:
         """读账本——返回所有记录（查套件覆盖状态用）。"""
@@ -803,9 +457,11 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
             function_: {c["name"]: c["source"] for c in chain["callees"]}
         }
     scope = list(iter_scope(project_path, file_, module, function_, diff_set))
-    # --skip-covered：跳过套件已覆盖文件的待审单元（用户选择——套件已审的
-    # 不重复审；注意套件通过≠无 bug，settings.py 30 测试仍被抓出 4 个真 bug）
-    if skip_covered_:
+    # 默认跳过套件已覆盖文件（增量推进模式——覆盖率目标：套件已覆盖的视作已审）；
+    # 显式范围（--file/--module/--function/--diff）用户点名了，审点名的不跳过。
+    # 注意套件通过≠无 bug——要连已覆盖文件也找 bug，用 --audit-covered
+    explicit_scope = file_ is not None or module is not None or function_ is not None or diff_
+    if skip_covered_ and not explicit_scope:
         existing = inv.get("inventory", {}).get("existing_tests") or {}
         scope = [
             (info, pending, done, skip_pref)
@@ -836,13 +492,9 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
         return
 
     if not api_key:
-        api_key = (
-            os.environ.get("TRINITYCODE_API_KEY")
-            or os.environ.get("GLM5_API_KEY")
-            or os.environ.get("DASHSCOPE_API_KEY")
-            or os.environ.get("DEEPSEEK_API_KEY")
-            or ""
-        )
+        # 统一入口——与 check 命令、TUI 同一口径（Settings.api_key）
+        from trinitycode.config.settings import Settings
+        api_key = Settings().api_key
     if not api_key:
         click.echo(
             "未提供 API key——先跑 trinitycode init 配置（接口地址/模型/key），"
@@ -851,12 +503,25 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
         )
         sys.exit(1)
     if not api_url:
-        api_url = os.environ.get("TRINITYCODE_API_URL") or "https://api-maas.teleai.com.cn/v1/chat/completions"
+        api_url = os.environ.get("TRINITYCODE_API_URL") or ""
     if not model:
-        model = os.environ.get("TRINITYCODE_MODEL") or "Xing4.0-29B-A4B"
+        model = os.environ.get("TRINITYCODE_MODEL") or ""
+    if not model:
+        # init 保存的配置兜底（与 audit_runner 同一口径）
+        from trinitycode.core.trinity.audit_runner import load_config
+        cfg = load_config(project_path)
+        if cfg:
+            model = cfg.get("model", "")
+    if not api_key or not api_url or not model:
+        click.echo(
+            "未提供完整的 API 配置（key/接口地址/模型）——先跑 trinitycode init 配置，"
+            "或 export TRINITYCODE_API_KEY / TRINITYCODE_API_URL / TRINITYCODE_MODEL",
+            err=True,
+        )
+        sys.exit(1)
 
-    from trinitycode.tui.app import _CurlLLMAdapter
-    adapter = _CurlLLMAdapter(
+    from trinitycode.infrastructure.llm.curl_adapter import CurlLLMAdapter
+    adapter = CurlLLMAdapter(
         key=api_key, model=model, url=api_url,
         thinking_budget=thinking_budget if thinking_budget > 0 else None,
     )
@@ -871,6 +536,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
     units_run = 0
     spent_total = 0  # 本轮累计 token（预算检查的依据）
     budget_stopped = False
+    audited_files: list[str] = []  # 真审过的文件（scoped delta 的范围）
     for idx, (info, pending, done, skip_pref) in enumerate(scope):
         if limit and units_run >= limit:
             break
@@ -886,14 +552,29 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
         units_run += len(pending)
         rel_path = str(Path(info.path).relative_to(project_path))
         usage_before = adapter.get_usage()
+        # 超时包裹（同 audit_runner 逻辑——CLI audit 原来漏了，LLM 挂起时
+        # 整个进程无限等待）：按对象数放大、多轮档保底 3600s、上限 5400s
+        obj_count = len(pending)
+        base_timeout = 600 * max(1, (obj_count + 2) // 3)
+        from trinitycode.core.trinity.audit_flow.dispatch import pick_execution_tier
+        tier = pick_execution_tier(info, intensity)
+        if tier != "quick":
+            base_timeout = max(base_timeout, 3600)
+        effective_timeout = min(base_timeout, 5400)
         try:
-            report = asyncio.run(audit_one(
-                info, adapter, max_tokens=max_tokens,
-                intensity=intensity,
-                skip_prefilter=skip_pref,  # 点名单对象才绕风险预过滤
-                done_objects=set(done),  # 账本 done 的对象——产物收敛保留其段
-                chain_context=chain_context,  # --chain：入口函数注入直接下游源码
+            report = asyncio.run(asyncio.wait_for(
+                audit_one(
+                    info, adapter, max_tokens=max_tokens,
+                    intensity=intensity,
+                    skip_prefilter=skip_pref,  # 点名单对象才绕风险预过滤
+                    done_objects=set(done),  # 账本 done 的对象——产物收敛保留其段
+                    chain_context=chain_context,  # --chain：入口函数注入直接下游源码
+                ),
+                timeout=effective_timeout,
             ))
+        except asyncio.TimeoutError:
+            click.echo(f"  ✗ {rel_path} 审计超时（{effective_timeout}s）——跳过继续", err=True)
+            continue
         except Exception as e:  # noqa: BLE001
             click.echo(f"  ✗ {rel_path} 执行异常: {e}", err=True)
             continue
@@ -902,6 +583,7 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
 
         # 账本回写（完成即提交）——对象级 done 记录 + 文件级 token 行
         obj_map = {o["name"]: o for o in pending}
+        file_done = 0
         for name in (getattr(report, "done_objects", None) or []):
             obj = obj_map.get(name)
             src = (obj.get("source") or "") if obj else ""
@@ -915,6 +597,9 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
                 "strategy": getattr(report, "strategy", ""),
             })
             done_count += 1
+            file_done += 1
+        if file_done and not getattr(report, "skipped", False):
+            audited_files.append(rel_path.replace("\\", "/"))
         # 文件级 token + 发现数行（object=*）——token 归因与红测试发现记录在文件级，
         # 不均摊到对象（对象级 passed/failed 引擎未分解）
         if spent.get("calls") or getattr(report, "tests_failed", 0):
@@ -930,14 +615,41 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
                 "model": model,
             })
 
+        # 入口单元等工具识别为不可审的——落 skipped 账本（不再重审，理由留痕）
+        if getattr(report, "skipped", False):
+            append_record(project_path, {
+                "unit_id": f"{rel_path.replace(chr(92), '/')}::*",
+                "file": rel_path.replace("\\", "/"),
+                "object": "*",
+                "source_hash": "",
+                "status": "skipped",
+                "skip_reason": getattr(report, "skip_reason", "") or "",
+            })
+
         icon = "✗" if getattr(report, "error", "") or (getattr(report, "tests_failed", 0) > 0) else "✓"
         tok = spent.get("prompt_tokens", 0) + spent.get("completion_tokens", 0)
         spent_total += tok
-        click.echo(
-            f"  [{done_count:>3}] {icon} {rel_path:<45} "
-            f"通过 {getattr(report, 'tests_passed', 0):<4} 失败 {getattr(report, 'tests_failed', 0):<4} "
-            f"token {tok:,}（推理 {spent.get('reasoning_tokens', 0):,}）"
-        )
+        if getattr(report, "skipped", False):
+            click.echo(f"  [{done_count:>3}] ○ {rel_path:<45} 跳过: "
+                       f"{getattr(report, 'skip_reason', '')}")
+        else:
+            passed_n = getattr(report, "tests_passed", 0)
+            failed_n = getattr(report, "tests_failed", 0)
+            err = getattr(report, "error", "") or ""
+            if err and passed_n == 0 and failed_n == 0:
+                # 执行失败（编译/依赖错误）——0 测试跑动。如实告知原因，
+                # 不静默（用户看到「通过 0 失败 0」会困惑——实际是执行没跑成）
+                click.echo(
+                    f"  [{done_count:>3}] {icon} {rel_path:<45} "
+                    f"通过 {passed_n:<4} 失败 {failed_n:<4} "
+                    f"⚠ 执行失败: {err[:80]}"
+                )
+            else:
+                click.echo(
+                    f"  [{done_count:>3}] {icon} {rel_path:<45} "
+                    f"通过 {passed_n:<4} 失败 {failed_n:<4} "
+                    f"token {tok:,}（推理 {spent.get('reasoning_tokens', 0):,}）"
+                )
 
         # 审计消化 diff（完成即提交）——成功审过的文件从未审集合移除；
         # 执行异常（上面 continue）或报告带 error 的文件留在集合里等下次重试
@@ -945,19 +657,33 @@ def audit(project_path: Path, file_: Path | None, function_: str | None, module:
             clear_diff(project_path, {rel_path.replace("\\", "/")})
 
     # 审计后覆盖率 delta——用户核心反馈诉求："每次审计后想看指标的改变"
+    # 测试运行策略（第四张映射表）：scoped 审计（--file/--function 点名）→ scoped
+    # delta（只跑被审文件的产物+相关套件——快一个数量级）；全量推进 → full
     if done_count and cov_before is not None:
         from trinitycode.core.trinity.coverage import (
-            format_coverage_delta, run_suite_coverage,
+            format_coverage_delta, run_scoped_coverage, run_suite_coverage,
         )
         from trinitycode.core.trinity.inventory import save_inventory
-        click.echo("覆盖率复测（审计后重跑套件——指标改变）...")
-        cov_after = run_suite_coverage(project_path)
-        delta = format_coverage_delta(cov_before, cov_after)
-        if delta:
-            click.echo(f"  {delta}")
-        if cov_after.get("total_pct") is not None:
-            inv["inventory"]["coverage"] = cov_after
-            save_inventory(project_path, inv["inventory"])
+        is_scoped = file_ is not None or function_ is not None
+        if is_scoped:
+            click.echo("覆盖率复测（scoped——被审文件的产物+相关套件，指标改变）...")
+            cov_after = run_scoped_coverage(project_path, audited_files)
+        else:
+            click.echo("覆盖率复测（审计后重跑套件——指标改变）...")
+            cov_after = run_suite_coverage(project_path)
+        if cov_after.get("total_pct") is None and cov_after.get("error"):
+            # 复测失败（超时/套件错）——如实报错，不静默（用户以为没变化，实际没测成）
+            click.echo(f"  ⚠ 覆盖率复测失败: {cov_after['error']}", err=True)
+        else:
+            delta = format_coverage_delta(cov_before, cov_after)
+            if delta:
+                click.echo(f"  {delta}")
+            if cov_after.get("total_pct") is not None:
+                inv["inventory"]["coverage"] = cov_after
+                save_inventory(project_path, inv["inventory"])
+    elif done_count and cov_before is None:
+        # 首次审计无基线（项目无 tests/）——产物已落 tests/，下次 audit 基线可用
+        click.echo("覆盖率: 首次审计完成——产物测试已落 tests/，下次 audit 将建立 coverage 基线")
 
     # 套件覆盖落账——常规测试套件覆盖的文件记 suite_covered（工具没审但套件覆盖了）
     # 这样 status 能看到完整覆盖状态（工具审 + 套件覆盖），不用猜
@@ -1038,7 +764,13 @@ def _ensure_coverage_baseline(project_path: Path, inv: dict) -> dict:
     if cov.get("total_pct") is not None:
         click.echo(f"  覆盖率基线: {cov['total_pct']:.1f}%（{cov.get('files_measured', 0)} 文件被测）")
     else:
-        click.echo(f"  覆盖率基线不可用: {cov.get('error')}")
+        # 无 tests/ 目录——如实告知「无测试套件」，audit 将初始化（产物落 tests/，
+        # 首次审计后 coverage 基线可用）。不是停住——继续跑审计。
+        click.echo(f"  ⚠ 项目无测试套件（{cov.get('error')}）——audit 将从零初始化测试套件")
+        click.echo("    （产物落在 tests/，首次审计后 coverage 基线可用）")
+        # 基线不可用——清掉 error 字段，审计跑完后重测
+        inventory["coverage"] = None
+        save_inventory(project_path, inventory)
     return inv
 
 
@@ -1129,16 +861,16 @@ def status(project_path: Path) -> None:
         click.echo("项目审计进度（账本驱动——audit 命令的单元级状态）")
         click.echo(f"  单元总数: {total_units}")
         click.echo(f"  已审完成: {s['units_done']}")
+        if s.get("units_skipped"):
+            click.echo(f"  工具跳过: {s['units_skipped']}（入口单元等——e2e 责任在用户）")
         click.echo(f"  待审:     {pending_units}")
-        # 套件覆盖落账——账本里 suite_covered 记录数（工具没审但套件覆盖）
-        suite_covered_files = set()
-        for r in load_ledger(project_path):
-            if r.get("status") == "suite_covered":
-                suite_covered_files.add(r.get("file", ""))
-        if suite_covered_files:
+        # 覆盖率主线——套件基线就是「已审」的那部分（用户北极星指标）：
+        # 套件覆盖 X% → 视作已审 → audit 聚焦未覆盖文件补覆盖率
+        cov = inv.get("inventory", {}).get("coverage") or {}
+        if cov.get("total_pct") is not None:
             click.echo(
-                f"  套件覆盖（工具没审但套件覆盖）: {len(suite_covered_files)} 个文件"
-                f"（账本 suite_covered 记录）"
+                f"  套件基线（视作已审）: {cov['total_pct']:.1f}%"
+                f"（{cov.get('files_measured', 0)} 文件被测）"
             )
         # 已有测试覆盖——初始化结果要体现项目常规套件（不是从零开始）
         existing = inv.get("inventory", {}).get("existing_tests") or {}
@@ -1151,11 +883,11 @@ def status(project_path: Path) -> None:
                     covered_units += len(f.get("units", []))
             click.echo(
                 f"  已有测试覆盖: {covered_files} 个文件 / {covered_units} 个单元"
-                f"（项目常规套件——审计时的参照系）"
+                f"（项目常规套件——视作已审的参照系）"
             )
             # 待审分解——回答"为什么还有那么多要测"：
-            # 未覆盖文件的待审单元是审计高价值区（套件没测过的）；
-            # 已覆盖文件的待审单元是审计补强（套件已测，边际价值低）
+            # 未覆盖文件的待审单元是审计高价值区（套件没测过——audit 默认推进）；
+            # 已覆盖文件的待审单元默认跳过（套件已审——--audit-covered 可显式审，找 bug 用）
             pend_covered = sum(
                 n for rel, n in pending_by_file.items()
                 if rel.replace("\\", "/") in existing
@@ -1165,8 +897,8 @@ def status(project_path: Path) -> None:
                 if rel.replace("\\", "/") not in existing
             )
             click.echo(
-                f"  待审分解: {pend_uncovered} 个单元在未覆盖文件（高优先）"
-                f" / {pend_covered} 个在已覆盖文件（套件已测——审计补强）"
+                f"  待审分解: {pend_uncovered} 个单元在未覆盖文件（audit 默认推进——提覆盖率）"
+                f" / {pend_covered} 个在已覆盖文件（默认跳过——--audit-covered 显式审，找 bug 用）"
             )
             # 清单视图：已测/未测具体文件（数据现成——用户要看明细）
             tested = sorted(
@@ -1190,13 +922,6 @@ def status(project_path: Path) -> None:
                 click.echo(f"    ✗ {u}")
             if len(untested) > 10:
                 click.echo(f"    … 等 {len(untested)} 个")
-        # 覆盖率基线（初始化跑一次——审计前后指标改变的参照点）
-        cov = inv.get("inventory", {}).get("coverage") or {}
-        if cov.get("total_pct") is not None:
-            click.echo(
-                f"  覆盖率基线: {cov['total_pct']:.1f}%"
-                f"（{cov.get('files_measured', 0)} 文件被测）"
-            )
         if findings:
             click.echo(f"  发现 bug: {findings}（红测试在产物文件——修完转绿；产物进不进你的测试套件由你决定）")
         if passed_total:
@@ -1315,23 +1040,17 @@ def commands() -> None:
     """列出所有可用命令（agent 发现用）。"""
     click.echo("TrinityCode v3.2 可用命令：")
     click.echo("")
-    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进 / --budget 预算 / --skip-covered 跳已覆盖")
+    click.echo("  audit <project>          范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进（默认跳套件已覆盖） / --budget 预算 / --audit-covered 连已覆盖也审")
     click.echo("  check <project>          审计代码：找 bug + 写测试 + 修 bug")
     click.echo("  verify <project>         修复验证闭环：重跑审计产物，红/绿分账确认修复")
-    click.echo("  structure <project>     静态结构报告：上帝文件/复杂度热点（零 LLM）")
+    click.echo("  structure <project>       静态结构报告：上帝文件/复杂度热点（零 LLM，秒级）")
     click.echo("  report <project>         从 checkpoint 生成审计报告（修复清单）")
-    click.echo("  status <project>         查审计进度（后台跑随时查）")
+    click.echo("  status <project>         查审计进度（账本 + 套件基线）")
     click.echo("  run <test_file>          跑单个测试文件（pytest）")
-    click.echo("  init                     初始化配置")
+    click.echo("  init [project]           初始化配置（可带项目路径——看套件基线）")
     click.echo("  config                   运行配置向导")
     click.echo("  detect                   检测环境")
     click.echo("  presets                  列出预设")
-    click.echo("  inspect                  系统检修（连接检查 + 节点/预设统计）")
-    click.echo("  attach                   初始化/检查数据库")
-    click.echo("  node <id>                执行单个工作流节点")
-    click.echo("  nodes                    列出所有工作流节点")
-    click.echo("  preset <id>              查看预设工作流")
-    click.echo("  chat                     交互对话（占位，未接入会话后端）")
     click.echo("  commands                 列出所有命令（本命令）")
     click.echo("  help <command>           查看某命令用法")
 
@@ -1341,7 +1060,7 @@ def commands() -> None:
 def show_help(command_name: str) -> str:
     """查看某命令的用法——返回帮助文本（直接调用可拿到返回值）。"""
     help_texts = {
-        "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N] [--budget T] [--skip-covered]\n  --diff 只审未审变化 / --chain 链路审查 / 单函数快审 / 文件 / 模块批量 /\n  无参=账本驱动增量推进；--budget token 预算上限；--skip-covered 跳过套件已覆盖文件",
+        "audit": "范围化审计：trinitycode audit <project> [--diff] [--chain] [--dry] [--file F] [--function N] [--module M] [--limit N] [--budget T] [--audit-covered]\n  --diff 只审未审变化 / --chain 链路审查 / 单函数快审 / 文件 / 模块批量 /\n  无参=账本驱动增量推进（默认跳过套件已覆盖文件——视作套件已审）；--audit-covered 连已覆盖也审（找 bug）",
         "check": "审计代码：trinitycode check <project_path> [--depth quick|full] [--timeout SECONDS] [--max-tokens N] [--api-key KEY] [--json]\n  找 bug + 写暴露 bug 的测试 + 修 bug",
         "verify": "修复验证闭环：trinitycode verify <project> [--file F]\n  重跑审计产物测试，红/绿分账：红转绿=修复确认，绿转红=回归",
         "structure": "结构报告：trinitycode structure <project_path>\n  上帝文件/复杂度热点（纯 AST，零 LLM）",
@@ -1352,11 +1071,6 @@ def show_help(command_name: str) -> str:
         "config": "配置向导：trinitycode config\n  运行配置向导",
         "detect": "检测环境：trinitycode detect <source_paths>\n  环境检测 + 推荐配置",
         "presets": "列出预设：trinitycode presets\n  可用预设列表",
-        "attach": "初始化数据库：trinitycode attach\n  建库/检查 .trinitycode/trinity.db",
-        "inspect": "系统检修：trinitycode inspect\n  数据库连接 + 节点/预设统计",
-        "node": "执行节点：trinitycode node <node_id> [-i JSON | -f FILE]\n  执行单个工作流节点",
-        "nodes": "列节点：trinitycode nodes\n  所有可用工作流节点",
-        "preset": "查看预设：trinitycode preset <preset_id> --source ./src\n  预设管道结构",
         "commands": "列出所有命令：trinitycode commands\n  Agent 发现用",
     }
     # 归一化——大小写不敏感 + strip 空白（"AUDIT"/" audit " 均匹配 "audit"）

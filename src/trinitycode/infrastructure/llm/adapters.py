@@ -1,6 +1,6 @@
 """LLM 适配器基类——不内置任何供应商。
 
-用户自行配置 api_url + api_key + model，通过 _CurlLLMAdapter（tui/app.py）
+用户自行配置 api_url + api_key + model，通过 CurlLLMAdapter（infrastructure/llm/curl_adapter.py）
 或任意 OpenAI 兼容客户端调用。
 
 本模块只提供：

@@ -47,6 +47,27 @@ class DataFlow:
             raise ValueError("DataFlow.input_name must be a non-empty string")
 
 
+def _step_name(child: ast.AST) -> str:
+    """AST 语句 → 路径步骤名（模块级纯函数——测试直测，行为不随实例变化）。"""
+    if isinstance(child, ast.Return):
+        val = ast.unparse(child.value) if child.value is not None else ""
+        return f"return {val}" if val else "return"
+    if isinstance(child, (ast.Assign, ast.AugAssign)):
+        return "assignment"
+    if isinstance(child, ast.Expr):
+        val = ast.unparse(child.value) if child.value is not None else ""
+        return f"expr:{val}"
+    if isinstance(child, ast.If):
+        return "if"
+    if isinstance(child, (ast.For, ast.While)):
+        return "loop"
+    if isinstance(child, ast.Try):
+        return "try"
+    if hasattr(ast, "unparse"):
+        return ast.unparse(child)
+    return "stmt"
+
+
 class BusinessFlowAnalyzer:
     """业务流分析器 - 分析执行路径和数据流。
 
@@ -176,24 +197,6 @@ class BusinessFlowAnalyzer:
                 n += 1
             seen_names.add(f"{base}_{n}")
             return f"{base}_{n}"
-
-        def _step_name(child: ast.AST) -> str:
-            if isinstance(child, ast.Return):
-                val = ast.unparse(child.value) if child.value is not None else ""
-                return f"return {val}" if val else "return"
-            if isinstance(child, ast.Assign):
-                return "assignment"
-            if isinstance(child, ast.Expr):
-                return f"expr:{ast.unparse(child.value)}"
-            if isinstance(child, ast.If):
-                return "if"
-            if isinstance(child, (ast.For, ast.While)):
-                return "loop"
-            if isinstance(child, ast.Try):
-                return "try"
-            if hasattr(ast, "unparse"):
-                return ast.unparse(child)
-            return "stmt"
 
         def _walk_body(body: list[ast.AST]) -> list[str]:
             return [_step_name(c) for c in body]

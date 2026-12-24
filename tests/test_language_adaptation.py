@@ -80,7 +80,7 @@ async def test_rust_project_generates_rust_tests(tmp_path):
     )
 
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_mock_function_analyzer(),
     ), patch(
         "trinitycode.core.trinity.audit_flow.units.execute.get_executor"
@@ -137,7 +137,7 @@ async def test_python_project_generates_python_tests(tmp_path):
     )
 
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_mock_function_analyzer(),
     ), patch(
         "trinitycode.core.trinity.audit_flow.units.execute.get_executor"
@@ -181,7 +181,7 @@ async def test_low_risk_functions_skipped(tmp_path):
     )
 
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_mock_function_analyzer(risk="LOW", function_type="ACCESSOR"),
     ):
         report = await audit_one(info, mock_adapter)

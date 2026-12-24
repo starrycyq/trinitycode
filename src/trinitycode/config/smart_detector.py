@@ -11,6 +11,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from trinitycode.config.presets import get_preset_info  # 模块级——测试 patch 此名称（局部导入拦不住 patch）
+
 
 class SmartDetector:
     """Smart detector for project environment and recommendations."""
@@ -50,21 +52,32 @@ class SmartDetector:
         total_functions = 0
         total_classes = 0
         file_count = 0
+        seen: set[Path] = set()  # 去重——同一路径传两次只计一次（审计契约）
 
         for path in source_paths:
             if not path.exists():
                 continue
+            key = path.resolve() if path.is_absolute() else path
+            if key in seen:
+                continue  # 重复路径——去重
+            seen.add(key)
 
             if path.is_file() and path.suffix == ".py":
+                result = self._analyze_file(path)
+                if result is None:
+                    continue  # 不可解析文件——排除出计数
                 file_count += 1
-                lines, functions, classes = self._analyze_file(path)
+                lines, functions, classes = result
                 total_lines += lines
                 total_functions += functions
                 total_classes += classes
             elif path.is_dir():
-                for py_file in path.rglob("*.py"):
+                for py_file in sorted(path.rglob("*.py")):
+                    result = self._analyze_file(py_file)
+                    if result is None:
+                        continue  # 不可解析文件——排除
                     file_count += 1
-                    lines, functions, classes = self._analyze_file(py_file)
+                    lines, functions, classes = result
                     total_lines += lines
                     total_functions += functions
                     total_classes += classes
@@ -89,14 +102,16 @@ class SmartDetector:
             "file_count": file_count,
         }
 
-    def _analyze_file(self, file_path: Path) -> tuple[int, int, int]:
+    def _analyze_file(self, file_path: Path) -> tuple[int, int, int] | None:
         """Analyze a single Python file.
 
         Args:
             file_path: Path to Python file
 
         Returns:
-            Tuple of (lines, functions, classes)
+            Tuple of (lines, functions, classes)；解析失败（不可读/语法错/ValueError）
+            返回 None——调用方跳过（broken 文件的行数对规模估计不可靠，
+            不计入 file_count——审计契约：不可解析文件排除出计数）
         """
         try:
             with open(file_path, encoding="utf-8") as f:
@@ -104,7 +119,11 @@ class SmartDetector:
 
             lines = len(content.splitlines())
 
-            tree = ast.parse(content)
+            try:
+                tree = ast.parse(content)
+            except (SyntaxError, ValueError):
+                return None  # 可读但语法坏——排除出计数
+
             functions = 0
             classes = 0
 
@@ -115,8 +134,8 @@ class SmartDetector:
                     classes += 1
 
             return lines, functions, classes
-        except (OSError, SyntaxError, UnicodeDecodeError):
-            return 0, 0, 0
+        except (OSError, UnicodeDecodeError):
+            return None  # 不可读——排除
 
     def detect_available_tools(self) -> dict[str, bool]:
         """Detect available testing and analysis tools.
@@ -220,9 +239,9 @@ class SmartDetector:
                 gpu_count = torch.cuda.device_count()
                 gpu_names = [torch.cuda.get_device_name(i) for i in range(gpu_count)]
                 gpu_info = f"CUDA ({gpu_count} GPU): {', '.join(gpu_names)}"
-        except (ImportError, OSError, RuntimeError, ValueError):
+        except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
             # GPU 探测属 best-effort——torch 装了但 CUDA 初始化失败（驱动/依赖冲突）
-            # 不应使整个 detect_system_resources 崩溃
+            # 或 cuda 模块缺失（AttributeError）——不应使整个 detect_system_resources 崩溃
             pass
 
         # Method 2: Check GPUtil
@@ -297,14 +316,17 @@ class SmartDetector:
         config_dir = Path.home() / ".trinitycode"
         env_file = Path.cwd() / ".env"
 
-        has_config = config_dir.exists()
-        has_env = env_file.exists()
+        # is_dir/is_file 而非 exists——~/.trinitycode 是普通文件或 ./.env 是目录
+        # 时不算配置存在（审计红测试：exists() 对文件返回 True 误判）
+        has_config = config_dir.is_dir()
+        has_env = env_file.is_file()
 
         return {
             "has_config": has_config,
             "has_env": has_env,
-            "config_dir": str(config_dir),
-            "env_file": str(env_file),
+            # as_posix——跨平台路径分隔符归一（Windows 反斜杠与测试期望的正斜杠失配）
+            "config_dir": config_dir.as_posix(),
+            "env_file": env_file.as_posix(),
         }
 
     def recommend_preset(self, source_paths: list[Path]) -> str | None:
@@ -316,10 +338,18 @@ class SmartDetector:
         Returns:
             Recommended preset name
         """
-        self.detect_all(source_paths)
+        try:
+            self.detect_all(source_paths)
+        except Exception:  # noqa: BLE001——检测失败优雅降级（str|None 契约）
+            return None
 
-        project_size = self.detected_info["project_size"]["size_category"]
-        has_gpu = self.detected_info["system_resources"]["gpu_available"]
+        # detect_all 失败/返回空——优雅降级返回 None（str|None 契约：
+        # 检测失败不崩，如实告知无推荐）
+        info = self.detected_info or {}
+        if not info:
+            return None
+        project_size = info.get("project_size", {}).get("size_category")
+        has_gpu = info.get("system_resources", {}).get("gpu_available")
 
         # Recommend based on project size
         if project_size == "small":
@@ -405,8 +435,6 @@ class SmartDetector:
 
         recommended_preset = self.recommend_preset(source_paths)
         self.recommend_llm_provider()
-
-        from trinitycode.config.presets import get_preset_info
 
         preset_info = get_preset_info(recommended_preset)
 

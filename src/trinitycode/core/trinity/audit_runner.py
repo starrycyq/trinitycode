@@ -20,6 +20,7 @@ from trinitycode.core.trinity.audit_flow.dispatch import (
     choose_strategy,
     pick_execution_tier,
 )
+from trinitycode.core.trinity.audit_flow.engine import parse_segments
 from trinitycode.core.trinity.test_dispatcher import scan_file
 
 logger = logging.getLogger(__name__)
@@ -101,7 +102,6 @@ def _persist_checkpoint(
     checkpoint_path = config_dir / "audit_checkpoint.json"
     try:
         # P2#41: 原子写入——先写临时文件再 os.replace，崩溃时不截断
-        import os
         tmp_path = checkpoint_path.with_suffix(".json.tmp")
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(results, f, ensure_ascii=False, indent=2)
@@ -124,16 +124,18 @@ def _persist_test_file(test_code: str, project_path: Path, file_name: str) -> No
 def _recover_done_objects(test_file: str) -> list[str]:
     """从增量落盘的测试文件恢复已完成对象名——超时/崩溃后 resume 跳过。
 
-    增量落盘格式：每个对象审完后追加 `# === obj_name ===` 标记 + 测试代码。
-    超时/进程崩溃时，已落盘的对象仍可从文件中恢复。
+    段解析复用 engine.parse_segments（段标记正则单一来源，不各写一份）。
     """
-    import re
     try:
-        with open(test_file, "r", encoding="utf-8") as f:
-            content = f.read()
+        content = Path(test_file).read_text(encoding="utf-8")
     except Exception:
         return []
-    return re.findall(r"^# === (.+?) ===$", content, re.MULTILINE)
+    if not content.strip():
+        return []
+    try:
+        return [k for k in parse_segments(content) if k != "__unmarked__"]
+    except Exception:
+        return []
 
 
 async def run_audit(
@@ -167,7 +169,7 @@ async def run_audit(
     llm_adapter = None
 
     if api_key and api_url:
-        from trinitycode.tui.app import _CurlLLMAdapter
+        from trinitycode.infrastructure.llm.curl_adapter import CurlLLMAdapter
         # model 优先级：参数 > 环境变量 > config.json > 空（不硬编码默认模型）
         if not model:
             model = (
@@ -178,7 +180,7 @@ async def run_audit(
             cfg = load_config(project_path)
             if cfg:
                 model = cfg.get("model", "")
-        llm_adapter = _CurlLLMAdapter(
+        llm_adapter = CurlLLMAdapter(
             key=api_key,
             model=model,
             url=api_url,

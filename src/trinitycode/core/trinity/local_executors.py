@@ -10,7 +10,9 @@ import hashlib
 import json
 import keyword
 import os
+import re
 import shutil
+import subprocess
 import sys
 import ast
 import tempfile
@@ -87,7 +89,6 @@ def _sandboxed_env() -> dict:
     ~/.trinitycode（实测发生过：产物测试把 target_coverage 写成 0.0、
     llm_model 写成 gpt-4）。沙箱目录留在系统临时区（KB 级，操作系统周期清理）。
     """
-    import tempfile
     env = os.environ.copy()
     sandbox = Path(tempfile.mkdtemp(prefix="trinity_home_sandbox_"))
     env["USERPROFILE"] = str(sandbox)
@@ -1073,10 +1074,6 @@ def execute_pytest_executor(**kwargs):
     测试代码持久化到项目 tests/ 目录（不是临时文件），
     成为项目测试套件的一部分。
     """
-    import subprocess
-    import os
-    from pathlib import Path
-
     test_code = kwargs.get("test_code") or kwargs.get("code") or ""
     file_path = kwargs.get("file_path") or ""
 
@@ -1105,7 +1102,7 @@ def execute_pytest_executor(**kwargs):
                 src_dir = str(fp.parents[len(parts) - i - 2])
                 break
         # 用统一的推断函数——不依赖 src/ 布局
-        project_root = _infer_project_root(file_path)
+        project_root = kwargs.get("project_root") or _infer_project_root(file_path)
         # 测试文件写到项目 tests/ 目录（用相对路径生成唯一文件名，避免同名冲突）
         if project_root:
             tests_dir = Path(project_root) / "tests"
@@ -1118,7 +1115,6 @@ def execute_pytest_executor(**kwargs):
 
     if test_file_path is None:
         # 无法推断项目根目录，用临时文件
-        import tempfile
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".py", delete=False, encoding="utf-8"
         ) as f:
@@ -1145,7 +1141,7 @@ def execute_pytest_executor(**kwargs):
         # 此前只加 src/ 与文件父目录，无 src 布局的项目（扁平包 e2eproj/）审计时
         # 必然 ModuleNotFoundError（手动重跑正常是因为 pytest 的 rootdir 机制兜底）
         if file_path:
-            _root = _infer_project_root(file_path)
+            _root = kwargs.get("project_root") or _infer_project_root(file_path)
             if _root and _root not in pythonpath_parts:
                 pythonpath_parts.append(_root)
         # P1#50: 尝试从 pyproject.toml/setup.py 推断包路径
@@ -1184,7 +1180,6 @@ def execute_pytest_executor(**kwargs):
                     _collect_error = _err_line.strip()[:200]
                     break
         # 统计：优先解析末尾汇总行（-v 模式下 FAILED 既出现在进度行也出现在汇总，直接 count 会重复计数）
-        import re
         _passed = 0
         _failed = 0
         _summary = ""
@@ -1221,10 +1216,6 @@ def execute_coverage_analyzer(**kwargs):
     测试文件持久化到项目 tests/ 目录（与 pytest_executor 一致），
     --cov 测量真实模块的覆盖率。
     """
-    import subprocess
-    import os
-    import sys
-
     test_code = kwargs.get("test_code") or ""
     source_code = kwargs.get("source_code") or kwargs.get("code") or ""
     file_path = kwargs.get("file_path") or ""
@@ -1257,7 +1248,7 @@ def execute_coverage_analyzer(**kwargs):
             src_dir = str(fp.parent)
             module_path = fp.stem
         # 用统一的推断函数
-        project_root = _infer_project_root(file_path)
+        project_root = kwargs.get("project_root") or _infer_project_root(file_path)
 
     if not src_dir:
         return {"success": False, "error": "无法推断 src 目录"}
@@ -1271,7 +1262,6 @@ def execute_coverage_analyzer(**kwargs):
         if not ok:
             return {"success": False, "error": write_err}
     else:
-        import tempfile
         with tempfile.NamedTemporaryFile(
             mode="w", suffix="_test.py", delete=False, encoding="utf-8"
         ) as f:
@@ -1425,7 +1415,7 @@ def execute_node_test_executor(**kwargs):
     if test_path:
         test_file_path = Path(test_path)
     else:
-        project_root = _infer_project_root(file_path)
+        project_root = kwargs.get("project_root") or _infer_project_root(file_path)
         ext = ".test.ts" if language == "typescript" else ".test.js"
         tests_dir = Path(project_root) / "tests" if project_root else Path(tempfile.gettempdir())
         test_file_path = tests_dir / (_unique_test_name(file_path, project_root, ext) if file_path else "test" + ext)
@@ -1483,7 +1473,7 @@ def execute_cargo_test_executor(**kwargs):
 
     crate_root = Path(kwargs.get("crate_root") or "") if kwargs.get("crate_root") else None
     if crate_root is None or not (crate_root / "Cargo.toml").exists():
-        inferred = Path(_infer_project_root(file_path))
+        inferred = Path(kwargs.get("project_root") or _infer_project_root(file_path))
         for parent in [inferred, *inferred.parents]:
             toml = parent / "Cargo.toml"
             if toml.exists():
@@ -1563,7 +1553,8 @@ def execute_go_test_executor(**kwargs):
     if not test_code:
         return {"success": False, "error": "缺少 test_code"}
 
-    project_root = Path(_infer_project_root(file_path)) if file_path else None
+    project_root = Path(kwargs["project_root"]) if kwargs.get("project_root") else (
+        Path(_infer_project_root(file_path)) if file_path else None)
     if project_root is None or not (project_root / "go.mod").exists():
         return {"success": False, "error": "未找到 go.mod，不是 Go 项目"}
 
@@ -1764,7 +1755,7 @@ def execute_junit_executor(**kwargs):
         return {"success": False, "error": write_err}
 
     classes_dir = test_file_path.parent / ".audit_classes"
-    project_root = _infer_project_root(file_path)
+    project_root = kwargs.get("project_root") or _infer_project_root(file_path)
     try:
         # 被测源码与测试文件一起编译（sourcepath 在部分场景下不生效，显式传入最稳）
         compile_result = subprocess.run(
@@ -1848,7 +1839,6 @@ def _parse_cargo_passed(stdout: str) -> int:
     旧逻辑 count("test result: ok") and count(".") or 0 是 bool and int or 0，
     count(".") 为 0 时 passed=0 即使测试通过。
     """
-    import re
     m = re.search(r"test result: ok\.\s*(\d+)\s+passed", stdout)
     if m:
         return int(m.group(1))
@@ -1874,10 +1864,12 @@ def _infer_project_root(file_path: str) -> str:
             root = str(fp.parents[len(parts) - i - 1]) if len(parts) - i - 1 >= 0 else ""
             if root:
                 return root
-    # 策略 2：找项目标记文件
+    # 策略 2：找项目标记文件（build.zig——Zig 项目根标记；zig-out/
+    # 是构建产物目录不算）
     _MARKERS = {
         "pyproject.toml", "setup.py", "Cargo.toml", "package.json",
         "go.mod", "pom.xml", "build.gradle", "build.gradle.kts",
+        "build.zig",
     }
     for parent in [fp.parent, *fp.parents]:
         for marker in _MARKERS:

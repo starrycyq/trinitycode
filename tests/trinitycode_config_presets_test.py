@@ -114,3 +114,35 @@ def test_get_preset_info_invalid_name_raises_value_error(bad):
         get_preset_info(bad)
     assert type(excinfo.value) is ValueError
     assert str(excinfo.value) == "Preset name cannot be empty"
+# === load_preset ===
+
+
+# === list_presets ===
+import pytest
+from unittest.mock import patch, MagicMock
+from trinitycode.config.presets import list_presets
+
+def test_list_presets_normal_returns_dict():
+    # 正常路径：PresetManager.list_presets 返回预设字典，应原样返回
+    with patch("trinitycode.config.presets.PresetManager") as MockPM:
+        mock_manager = MagicMock()
+        mock_manager.list_presets.return_value = {"dark": {"theme": "dark"}, "light": {"theme": "light"}}
+        MockPM.return_value = mock_manager
+        result = list_presets()
+    assert result == {"dark": {"theme": "dark"}, "light": {"theme": "light"}}
+
+def test_list_presets_returns_valid_dict_on_success():
+    with patch('trinitycode.config.presets.PresetManager') as mock_cls:
+        instance = MagicMock()
+        instance.list_presets.return_value = {'preset1': {'key': 'val'}}
+        mock_cls.return_value = instance
+        result = list_presets()
+    assert result == {'preset1': {'key': 'val'}}
+
+def test_list_presets_returns_empty_dict_when_none():
+    with patch('trinitycode.config.presets.PresetManager') as mock_cls:
+        instance = MagicMock()
+        instance.list_presets.return_value = None
+        mock_cls.return_value = instance
+        result = list_presets()
+    assert result == {}

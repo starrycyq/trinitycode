@@ -28,6 +28,11 @@ def run_tests(layout: dict, test_code: str, file_path: str) -> dict:
         return {"success": False, "error": f"执行器未注册: {profile.executor}"}
 
     kwargs: dict[str, Any] = {"test_code": test_code, "file_path": file_path}
+    # 权威项目根——layout 已知（audit 管道传入），executor 不再各自推断
+    # （推断有洞：build.zig 不是标记、策略 3 对 src/ 下文件返回错目录——任何机器
+    # 上都可能踩）。executor 内 kwargs 有 project_root 就用，缺省才回退推断。
+    if layout.get("project_root"):
+        kwargs["project_root"] = layout["project_root"]
     if language in ("javascript", "typescript"):
         kwargs["language"] = language
     if language == "rust":

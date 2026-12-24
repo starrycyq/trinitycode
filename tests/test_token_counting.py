@@ -4,6 +4,7 @@
 import pytest
 
 from trinitycode.infrastructure.llm.adapters import LLMResponse
+from trinitycode.infrastructure.llm.curl_adapter import CurlLLMAdapter
 
 
 # ===========================================================================
@@ -12,8 +13,6 @@ from trinitycode.infrastructure.llm.adapters import LLMResponse
 
 def test_parse_usage_full_with_reasoning():
     """完整 usage（含 reasoning_tokens）——推理吃额度的可见性维度。"""
-    from trinitycode.tui.app import _CurlLLMAdapter
-
     resp = {
         "choices": [{"message": {"content": "ok"}}],
         "usage": {
@@ -27,24 +26,18 @@ def test_parse_usage_full_with_reasoning():
 
 def test_parse_usage_missing_usage_is_zero():
     """usage 缺失（畸形响应）——回 0，不抛异常影响主流程。"""
-    from trinitycode.tui.app import _CurlLLMAdapter
-
     assert _CurlLLMAdapter._parse_usage({"choices": []}) == (0, 0, 0)
     assert _CurlLLMAdapter._parse_usage({}) == (0, 0, 0)
 
 
 def test_parse_usage_malformed_values():
     """usage 值非数字——回 0，不炸。"""
-    from trinitycode.tui.app import _CurlLLMAdapter
-
     resp = {"usage": {"prompt_tokens": "many", "completion_tokens": None}}
     assert _CurlLLMAdapter._parse_usage(resp) == (0, 0, 0)
 
 
 def test_parse_usage_details_not_dict():
     """completion_tokens_details 不是 dict——reasoning 回 0。"""
-    from trinitycode.tui.app import _CurlLLMAdapter
-
     resp = {"usage": {"prompt_tokens": 10, "completion_tokens": 5,
                       "completion_tokens_details": "bad"}}
     assert _CurlLLMAdapter._parse_usage(resp) == (10, 5, 0)
@@ -56,8 +49,6 @@ def test_parse_usage_details_not_dict():
 
 def test_adapter_usage_accumulates_and_resets():
     """get_usage 快照、reset_usage 清零（audit_runner 靠快照差按文件归因）。"""
-    from trinitycode.tui.app import _CurlLLMAdapter
-
     adapter = _CurlLLMAdapter(key="k", model="m", url="http://x")
     assert adapter.get_usage() == {
         "prompt_tokens": 0, "completion_tokens": 0,
@@ -85,6 +76,10 @@ def test_llm_response_has_reasoning_field():
 # curl cross-platform (2026-12-20 CI measured lesson)
 # ===========================================================================
 
+# _CurlLLMAdapter——历史别名（本文件旧断言名），指向新模块的 CurlLLMAdapter
+_CurlLLMAdapter = CurlLLMAdapter
+
+
 def test_curl_binary_platform():
     """curl 二进制名跨平台——Windows 用 curl.exe，Linux/macOS 用 curl。
 
@@ -92,8 +87,6 @@ def test_curl_binary_platform():
     秒挂 [Errno 2]。Linux 分支由 CI 实测覆盖，本机验证 Windows 分支。
     """
     import sys
-
-    from trinitycode.tui.app import _CurlLLMAdapter
 
     expected = "curl.exe" if sys.platform == "win32" else "curl"
     assert _CurlLLMAdapter._curl_binary() == expected

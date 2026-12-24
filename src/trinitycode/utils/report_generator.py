@@ -30,6 +30,7 @@ from trinitycode.domain.models import (
 
 @dataclass
 class TestSuiteReport:
+    __test__ = False  # pytest 收集抑制：数据类非测试
     """Report for a generated test suite."""
 
     test_file: str
@@ -89,6 +90,7 @@ class CodeStructureInfo:
 
 @dataclass
 class TestReport:
+    __test__ = False  # pytest 收集抑制：数据类非测试
     """Complete test generation report."""
 
     project_name: str = ""

@@ -267,10 +267,10 @@ from pathlib import Path
 from trinitycode.infrastructure.analyzer.ast_analyzer import ASTAnalyzer
 
 
-def test_analyze_incremental_runtime_record_missing_fields():
+def test_analyze_incremental_runtime_record_missing_fields(tmp_path):
     # Defect: incremental record omits class_name, is_method, complexity, etc.
     # that analyze_source records, breaking cross-method consistency.
-    f = Path(__file__).parent / "sample.py"
+    f = tmp_path / "sample.py"
     f.write_text(
         "class C:\n"
         "    @staticmethod\n"
@@ -294,10 +294,10 @@ def test_analyze_incremental_runtime_record_missing_fields():
     assert rec["cyclomatic_complexity"] >= 1
 
 
-def test_analyze_incremental_no_dedup_duplicate_files():
+def test_analyze_incremental_no_dedup_duplicate_files(tmp_path):
     # Defect: analyze_incremental has no dedup like analyze_source, so
     # passing the same file twice yields duplicate segments.
-    f = Path(__file__).parent / "dup.py"
+    f = tmp_path / "dup.py"
     f.write_text("def foo():\n    pass\n", encoding="utf-8")
 
     svc = AsyncMock()
@@ -311,10 +311,10 @@ def test_analyze_incremental_no_dedup_duplicate_files():
     assert names.count("foo") == 2
 
 
-def test_analyze_incremental_skips_private_files():
+def test_analyze_incremental_skips_private_files(tmp_path):
     # Defect: analyze_incremental does not filter _ prefixed files like
     # analyze_source does, so private modules leak into results.
-    f = Path(__file__).parent / "_private.py"
+    f = tmp_path / "_private.py"
     f.write_text("def hidden():\n    pass\n", encoding="utf-8")
 
     svc = AsyncMock()

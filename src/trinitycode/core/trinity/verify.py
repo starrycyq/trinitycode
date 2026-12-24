@@ -25,16 +25,16 @@ from pathlib import Path
 from typing import Any
 
 from trinitycode.core.trinity.ledger import append_record, load_ledger
-from trinitycode.core.trinity.local_executors import _unique_test_name
 
 TEST_TIMEOUT = 600  # 单产物文件执行上限（秒）——产物是单文件级，10 分钟足够
 
 
 def product_path(project_path: Path, rel_source: str) -> Path:
-    """源文件 → 审计产物测试文件路径（与引擎落盘同一命名来源）。"""
-    return project_path / "tests" / _unique_test_name(
-        str(project_path / rel_source), str(project_path), "_test.py",
-    )
+    """源文件 → 审计产物测试文件路径（products 策略——与引擎落盘同一命名来源）。"""
+    from trinitycode.core.trinity.test_run_strategies import product_files
+
+    paths = product_files(project_path, [rel_source])
+    return paths[0] if paths else project_path / "tests" / "missing_test.py"
 
 
 def find_products(project_path: Path, file_filter: str | None = None) -> list[tuple[str, Path]]:

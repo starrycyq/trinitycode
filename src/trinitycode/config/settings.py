@@ -160,13 +160,23 @@ class Settings(BaseSettings):
 
     @property
     def api_key(self) -> str:
-        """获取 API Key。
+        """统一的 API key 读取入口（cli / TUI / 任何调用方都从这里取）。
 
-        Returns:
-            配置的 API Key，或空字符串
+        优先级：配置文件 api_key > TRINITYCODE_API_KEY > GLM5_API_KEY >
+        DASHSCOPE_API_KEY > DEEPSEEK_API_KEY > TRINITYCODE_DEEPSEEK_API_KEY >
+        TRINITYCODE_OPENAI_API_KEY。命名不统一是历史遗留，此处收敛为单一入口。
         """
         import os
-        return self.llm_api_key or os.getenv("GLM5_API_KEY", "") or os.getenv("DASHSCOPE_API_KEY", "") or os.getenv("DEEPSEEK_API_KEY", "")
+        return (
+            self.llm_api_key
+            or os.getenv("TRINITYCODE_API_KEY")
+            or os.getenv("GLM5_API_KEY")
+            or os.getenv("DASHSCOPE_API_KEY")
+            or os.getenv("DEEPSEEK_API_KEY")
+            or os.getenv("TRINITYCODE_DEEPSEEK_API_KEY")
+            or os.getenv("TRINITYCODE_OPENAI_API_KEY")
+            or ""
+        )
 
     def load_from_file(self, config_path: Path | None = None) -> None:
         """从配置文件加载设置。

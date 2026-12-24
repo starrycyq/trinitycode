@@ -66,12 +66,12 @@ trinitycode/
 │   │   │   ├── engine.py        #   唯一编排器 run_strategy()
 │   │   │   ├── dispatch.py      #   调度层：策略选择/分块/风险预过滤
 │   │   │   └── flows.py         #   兼容出口 run_unit_flow 等
-│   │   ├── store.py              # 工程存储：DB schema、模板/预设/节点读取
-│   │   ├── workflow.py           # 节点/预设 LLM 工作流执行（CLI node/preset 用）
 │   │   ├── test_dispatcher.py    # 扫描 + 分类 + 上下文裁剪（tree-sitter 多语言 + zig）
 │   │   ├── local_executors.py    # 执行器（pytest/node:test/cargo/go/junit/zig test）
+│   │   ├── ledger.py             # 账本（单元级状态：完成即提交、hash 失效重审）
+│   │   ├── verify.py             # 修复验证闭环（红/绿分账）
 │   │   └── audit_runner.py       # 共享层（scan_project + run_audit + build_summary）
-│   ├── cli.py                    # CLI 命令（check/generate/test/commands/help）
+│   ├── cli.py                    # CLI 命令（audit/check/verify/status/report/run/init/config/detect/presets）
 │   ├── tui/
 │   │   └── app.py               # TUI 翻页式引导 7 页
 │   ├── config/                   # 配置
@@ -128,15 +128,6 @@ spec.py（策略映射）+ langs.py（语言映射）→ units/（基础单元�
 - `engine.py` — 编排器 `run_strategy(info, llm_adapter, spec)`
 - `dispatch.py` — 调度层 `audit_one(info, llm_adapter, max_tokens)`：策略选择/分块/风险预过滤
 - `flows.py` — 兼容出口 `run_unit_flow` 等六个函数
-
-### 3.2b `core/trinity/store.py` + `workflow.py` — 工程存储与工作流
-
-原 engine_v2 的工程能力拆出：
-
-- `store.py` `ProjectStore` — sqlite schema、templates/steps/presets/atoms 读取
-- `workflow.py` `TrinityEngine(ProjectStore)` — 节点/预设 LLM 工作流执行、`ValidatorRepairer`
-
-审计路径不引用这两个模块；它们服务于 CLI 的 inspect / nodes / node / preset 命令。
 
 ### 3.3 `core/trinity/test_dispatcher.py` — 扫描分发器
 
@@ -232,7 +223,12 @@ mypy src/trinitycode/           # 类型检查
 所有公共 API 必须有类型注解，使用 Python 3.10+ 语法：
 
 ```python
-def execute_node(self, node_id: str, variables: dict[str, Any]) -> ExecutionResult:
+def run_strategy(
+    info: FileInfo,
+    llm_adapter,
+    spec: StrategySpec,
+    max_tokens: int = 4000,
+) -> TestReport:
     ...
 ```
 

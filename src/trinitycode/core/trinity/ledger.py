@@ -132,7 +132,7 @@ def summarize(project_path: str | Path) -> dict[str, Any]:
     """
     records = load_ledger(project_path)
     latest = latest_by_unit(records)
-    done = error = blocked = stale = 0
+    done = error = blocked = skipped = stale = 0
     tokens_total = tokens_reasoning = calls = 0
     by_model: dict[str, int] = {}
     seen_stale: set[str] = set()
@@ -145,6 +145,8 @@ def summarize(project_path: str | Path) -> dict[str, Any]:
             error += 1
         elif s == "blocked":
             blocked += 1
+        elif s == "skipped":
+            skipped += 1
         tk = rec.get("tokens") or {}
         tokens_total += int(tk.get("prompt_tokens", 0)) + int(tk.get("completion_tokens", 0))
         tokens_reasoning += int(tk.get("reasoning_tokens", 0))
@@ -154,6 +156,7 @@ def summarize(project_path: str | Path) -> dict[str, Any]:
             by_model[model] = by_model.get(model, 0) + 1
     return {
         "units_done": done,
+        "units_skipped": skipped,
         "units_error": error,
         "units_blocked": blocked,
         "units_stale": len(seen_stale),

@@ -31,20 +31,21 @@ class SensitiveDataMasker:
     # Patterns with explicit length limits to prevent ReDoS
     # Each pattern limits quantifiers to reasonable maximums
     SENSITIVE_PATTERNS = [
-        # API keys and secrets - limit to 64 chars for key value
+        # API keys and secrets - limit to 64 chars for key value.
+        # 替换保留 key 名（\1=***）——审计契约：api_key=sk-xxx → api_key=***，
+        # key 名本身是元数据不是秘密，值才是
         (
             r'(?i)(api[_-]?key|apikey|secret|token|password|passwd|pwd)\s*[=:]\s*[\'"]?([a-zA-Z0-9_\-\.]{1,64})[\'"]?',
-            "***",
+            r"\1=***",
         ),
         # Bearer tokens - limit to 100 chars
         (r"(?i)(bearer)\s+[a-zA-Z0-9_\-\.]{1,100}", "Bearer ***"),
         # Authorization header - limit to 100 chars
         (r"(?i)(authorization)\s*:\s*[^\s]{1,100}", "Authorization: ***"),
-        # OpenAI-style keys (fixed length patterns - safe)
-        (r"(?i)(sk-[a-zA-Z0-9]{32})", "sk-***"),
-        (r"(?i)(sk-[a-zA-Z0-9]{20})", "sk-***"),
-        (r"(?i)(sk-[a-zA-Z0-9]{48})", "sk-***"),
-        (r"(?i)(gsk_[a-zA-Z0-9]{32})", "gsk_***"),
+        # OpenAI-style keys——变长匹配（{20,128}：短 key 20 起、长 key 全吞——
+        # 固定 {32} 会让长 key 尾部泄露、短 key 漏匹配——审计红测试发现）
+        (r"(?i)(sk-[a-zA-Z0-9]{20,128})", "sk-***"),
+        (r"(?i)(gsk_[a-zA-Z0-9]{20,128})", "gsk_***"),
         # Google client IDs - limit subdomain to 50 chars
         (r"(?i)([a-zA-Z0-9]{32}\.apps\.googleusercontent\.com)", "***.apps.googleusercontent.com"),
         # Firebase URLs - limit subdomain to 50 chars
@@ -177,6 +178,9 @@ class SensitiveDataMasker:
         """
         if isinstance(data, str):
             return self.mask_string(data)
+        elif isinstance(data, (bytes, bytearray)):
+            # bytes 也脱敏（审计红测试发现）——decode→mask→str 返回
+            return self.mask_string(data.decode("utf-8", errors="replace"))
         elif isinstance(data, dict):
             return self.mask_dict(data)
         elif isinstance(data, list):
@@ -246,10 +250,10 @@ class SecureLogger:
         masked_kwargs = self.masker.mask_dict(kwargs)
 
         log_level = getattr(logging, level.upper(), logging.INFO)
-        logger.log(log_level, masked_message)
-
         if masked_kwargs:
-            logger.log(log_level, f"  Data: {masked_kwargs}")
+            logger.log(log_level, f"{masked_message}  Data: {masked_kwargs}")
+        else:
+            logger.log(log_level, masked_message)
 
     def debug(self, message: str, **kwargs: Any) -> None:
         """Log a debug message.

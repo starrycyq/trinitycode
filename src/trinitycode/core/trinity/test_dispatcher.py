@@ -123,6 +123,20 @@ def _keyword_outside_strings(code: str, keyword: str) -> bool:
     return bool(re.search(rf'\b{keyword}\b', masked))
 
 
+def _source_with_decorators(code: str, node: ast.AST) -> str:
+    """函数源码——含装饰器行（AST 提取默认从 def 行起，装饰器会丢；
+    click 命令的 @click.option 就在装饰器里——丢了既识别不了入口单元，
+    LLM 也看不到命令签名）。"""
+    start = node.lineno
+    end = getattr(node, "end_lineno", None) or start
+    for d in getattr(node, "decorator_list", None) or []:
+        ln = getattr(d, "lineno", None)
+        if isinstance(ln, int) and ln < start:
+            start = ln
+    lines = code.splitlines()
+    return "\n".join(lines[start - 1:end])
+
+
 def _extract_python(code: str) -> tuple[list[dict], list[dict], bool, bool, int, bool, bool]:
     """Python AST 提取函数/类 + 检测 import/async + 圈复杂度 + 外部依赖 + 有类无函数。"""
     functions = []
@@ -195,8 +209,8 @@ def _extract_python(code: str) -> tuple[list[dict], list[dict], bool, bool, int,
             if complexity > max_complexity:
                 max_complexity = complexity
 
-            # 函数源码（按作用域检测外部依赖，不做全局字符串匹配）
-            source = ast.get_source_segment(code, node) or ""
+            # 函数源码（含装饰器——按作用域检测外部依赖，不做全局字符串匹配）
+            source = _source_with_decorators(code, node)
 
             # 检测外部依赖调用：只查本函数源码
             func_has_deps = False
@@ -246,7 +260,7 @@ def _extract_python(code: str) -> tuple[list[dict], list[dict], bool, bool, int,
             if isinstance(parent, ast.ClassDef):
                     continue
             # 收集嵌套函数
-            source = ast.get_source_segment(code, node) or ""
+            source = _source_with_decorators(code, node)
             params = [a.arg for a in node.args.args]
             if node.args.vararg:
                 params.append(f"*{node.args.vararg.arg}")
@@ -390,8 +404,10 @@ def _extract_ts(code: str, language: str) -> tuple[list[dict], list[dict], bool,
                     async_flag = "async" in func_src[:50] or node.type in ("async_function_definition",)
                     if async_flag:
                         is_async = True
-                    # 简单圈复杂度
-                    complexity = 1 + func_src.count("if") + func_src.count("for") + func_src.count("while") + func_src.count("and") + func_src.count("or")
+                    # 简单圈复杂度——先 masked（去字符串/注释）再词边界计数，
+                    # 与 Python 侧 AST 口径一致（字符串里的 "if" 不算决策点）
+                    masked_src = _mask_strings_and_comments(func_src)
+                    complexity = 1 + len(re.findall(r"\b(?:if|for|while|and|or)\b", masked_src))
                     if complexity > max_complexity:
                         max_complexity = complexity
                     functions.append({
@@ -1327,6 +1343,7 @@ def trim_context(
 
 @dataclass
 class TestReport:
+    __test__ = False  # pytest 收集抑制：数据类非测试
     """单个文件的测试报告。"""
     file: str
     language: str

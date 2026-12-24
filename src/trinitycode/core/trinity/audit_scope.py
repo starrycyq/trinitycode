@@ -32,6 +32,7 @@ _IGNORED_DIRS = {
     ".git", "__pycache__", ".temp", ".trinitycode", "node_modules",
     ".venv", "venv", "env", "build", "dist", ".pytest_cache", ".ruff_cache",
     "temp_test_dir", "tests", "test",
+    ".zig-cache", ".zig-out", ".zig-global", "target",  # Zig/Rust 构建产物——不审
 }
 _CODE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".java", ".zig"}
 
@@ -86,7 +87,13 @@ def select_pending(
     all_objs = _objects_of(info)
     done_names: set[str] = set()
     if function is not None:
-        named = [o for o in all_objs if o.get("name") == function]
+        # 点名匹配：对象名（函数/类名）直接匹配；类的方法名也匹配——
+        # 点名类里的方法（mask_string）→ 选中包含它的类（点名对所有策略生效）
+        named = [
+            o for o in all_objs
+            if o.get("name") == function
+            or any(m == function for m in (o.get("methods") or []))
+        ]
         if not named:
             return info, [], done_names, True
         # 点名 + 账本已 done 且源码未变 → 跳过（重审已审单元是浪费）
@@ -103,14 +110,19 @@ def select_pending(
         if not fresh:
             return info, [], done_names, True
         fns = [f for f in (info.functions or []) if f.get("name") == function]
-        cls = [c for c in (info.classes or []) if c.get("name") == function]
+        cls = [
+            c for c in (info.classes or [])
+            if c.get("name") == function
+            or function in (c.get("methods") or [])
+        ]
         return replace(info, functions=fns, classes=cls), fresh, done_names, True
 
     pending: list[dict[str, Any]] = []
     for o in all_objs:
         h = object_hash(o.get("source") or "")
         st = unit_status(ledger_latest, rel_path, o.get("name", ""), h)
-        if st == "done":
+        if st == "done" or st == "skipped":
+            # skipped（入口单元等工具识别为不可审的）同 done——不再重审
             done_names.add(o["name"])
         else:  # pending / stale / error / blocked 都要（重）审
             pending.append(o)

@@ -150,6 +150,13 @@ MATRIX = [
      ['zig test', 'test "audit:', "triple"], ["def test_", "import pytest"]),
     ("java", JAVA_CLS, "src/gif/TextUtil.java", "class",
      ["JUnit 5", "TextUtil"], ["def test_", "import pytest"]),
+    # 纯数据文件（无函数/类）——data 策略：不写测试，只做数据审计 prompt
+    ("python", "CONFIG = {'host': 'x', 'port': 8080}\n", "src/pkg/config.py", "data",
+     ["数据审计", "数据不完整"], []),
+    ("javascript", "export const LIMITS = { max: 10 };\n", "src/lib/limits.js", "data",
+     ["LIMITS"], []),
+    ("zig", "const std = @import(\"std\");\n\npub const THRESHOLD: i32 = 100;\n", "src/core/thresholds.zig", "data",
+     ["THRESHOLD"], []),
 ]
 
 
@@ -188,7 +195,7 @@ async def test_matrix_strategy_language(tmp_path, lang, code, fname, strategy, w
     adapter = FakeAdapter(fake_test)
 
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_fake_analyzer(),
     ), patch(
         "trinitycode.core.trinity.audit_flow.units.execute.get_executor"
@@ -335,7 +342,7 @@ async def test_quick_skips_per_object_execution(tmp_path):
                     "source": "def add(a, b):\n    return a + b"}],
     )
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_fake_analyzer(),
     ), patch(
         "trinitycode.core.trinity.audit_flow.units.execute.run_tests",
@@ -382,7 +389,7 @@ async def test_complexity_tiering(tmp_path):
                     "source": "def add(a, b):\n    return a + b"}],
     )
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_fake_analyzer(),
     ), patch(
         "trinitycode.core.trinity.audit_flow.units.execute.run_tests",
@@ -430,7 +437,7 @@ async def test_mega_function_gets_coverage_tier(tmp_path):
                     "source": "def engine(x):\n    return x"}],
     )
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_fake_analyzer(),
     ), patch(
         "trinitycode.core.trinity.audit_flow.units.execute.run_tests",
@@ -486,7 +493,7 @@ async def test_multi_batch_generation(tmp_path):
                     "source": "def add(a, b):\n    return a + b"}],
     )
     with patch(
-        "trinitycode.infrastructure.analyzer.function_analyzer.FunctionAnalyzer",
+        "trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer",
         return_value=_fake_analyzer(),
     ), patch(
         "trinitycode.core.trinity.audit_flow.units.execute.run_tests",

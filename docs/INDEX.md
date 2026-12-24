@@ -18,11 +18,10 @@
 |------|------|------|----------|
 | 共享审计层 | `core/trinity/audit_runner.py` | `scan_project` + `run_audit` + `build_summary` | ARCHITECTURE、development |
 | 映射表引擎 | `core/trinity/audit_flow/` | `spec.py`（策略映射）+ `langs.py`（语言映射）+ `units/`（基础单元）+ `engine.py`（编排器）+ `dispatch.py`（调度）+ `flows.py`（兼容出口） | ARCHITECTURE、development（新增策略/语言） |
-| 工程存储 | `core/trinity/store.py` | sqlite schema、模板/预设/节点读取（CLI inspect/nodes/preset） | ARCHITECTURE |
-| 工作流 | `core/trinity/workflow.py` | 节点/预设 LLM 工作流执行、ValidatorRepairer（CLI node/preset） | — |
+| 账本与验证 | `core/trinity/ledger.py` + `verify.py` | 单元级状态记录（完成即提交、hash 失效重审）+ 修复验证闭环 | ARCHITECTURE |
 | 扫描分发器 | `core/trinity/test_dispatcher.py` | tree-sitter 多语言 AST 提取（含 Zig）、classify、trim_context | ARCHITECTURE、development（添加新语言） |
 | 执行器 | `core/trinity/local_executors.py` | pytest/node:test/cargo/go/junit/zig test 执行与覆盖率 | development（扩展执行器） |
-| CLI 前端 | `cli.py` | `check`/`generate`/`test`/`commands`/`help` | README |
+| CLI 前端 | `cli.py` | `check`/`audit`/`verify`/`status`/`report`/`run`/`init`/`config`/`detect`/`presets` | README |
 | TUI 前端 | `tui/app.py` | 翻页式引导 7 页 | README |
 | LLM 适配器 | `infrastructure/llm/adapters.py` | 统一适配层，不内置供应商 | ARCHITECTURE |
 | 配置层 | `config/` | Settings 加载、预置、智能检测 | development |

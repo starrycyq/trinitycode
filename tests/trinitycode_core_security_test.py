@@ -1,108 +1,89 @@
-# === get_masker ===
+# === SensitiveDataMasker.def __init__(self, custom_patterns: list[tuple[str, str]] | None=None) -> None ===
 import pytest
-import threading
-from trinitycode.core.security import get_masker
 from trinitycode.core.security import SensitiveDataMasker
 
-def test_get_masker_returns_singleton_instance():
-    # Bug/边界: get_masker 应返回单例——多次调用返回同一实例
-    # 如果实现错误地每次创建新实例，则此测试失败
-    masker1 = get_masker()
-    masker2 = get_masker()
-    assert masker1 is masker2, "get_masker should return the same singleton instance on repeated calls"
+def test_SensitiveDataMasker_init_accepts_valid_custom_patterns():
+    custom = [('mykey\\s*=\\s*\\S+', 'MYKEY=***')]
+    obj = SensitiveDataMasker(custom_patterns=custom)
+    assert obj.patterns[-1] == ('mykey\\s*=\\s*\\S+', 'MYKEY=***')
+    assert len(obj.patterns) == len(SensitiveDataMasker.SENSITIVE_PATTERNS) + 1
 
-def test_get_masker_returns_correct_type():
-    # Bug/边界: get_masker 应返回 SensitiveDataMasker 实例
-    masker = get_masker()
-    assert isinstance(masker, SensitiveDataMasker), "get_masker should return a SensitiveDataMasker instance"
-
-def test_get_masker_thread_safe_singleton():
-    # Bug/边界: 多线程并发调用 get_masker 应返回同一实例（双重检查锁正确性）
-    results = []
-    barrier = threading.Barrier(10)
-
-    def call_get_masker():
-        barrier.wait()
-        results.append(get_masker())
-
-    threads = [threading.Thread(target=call_get_masker) for _ in range(10)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-    first = results[0]
-    for r in results[1:]:
-        assert r is first, "Concurrent get_masker calls should return the same singleton instance"
-
-# === get_secure_logger ===
-import threading
+# === SensitiveDataMasker.def mask_string(self, text: str) -> str ===
 import pytest
-from trinitycode.core import security
-from trinitycode.core.security import get_secure_logger
+from trinitycode.core.security import SensitiveDataMasker
 
+def test_mask_string_empty_returns_empty():
+    obj = SensitiveDataMasker()
+    assert obj.mask_string('') == ''
 
-def test_get_secure_logger_singleton_identity():
-    # 业务逻辑：全局 secure logger 是单例——重复调用必须返回同一实例。
-    # 若实现遗漏单例语义（每次调用都新建 SecureLogger），此测试失败。
-    first = get_secure_logger()
-    second = get_secure_logger()
-    assert first is second
-    assert isinstance(first, security.SecureLogger)
+def test_mask_string_sk_key_longer_than_32_leaks_tail():
+    key = 'sk-' + 'a' * 48
+    obj = SensitiveDataMasker()
+    result = obj.mask_string(key)
+    assert 'a' * 16 not in result
+    assert result == 'sk-***'
 
+def test_mask_string_embedded_sk_key_leaks_preceding_chars():
+    text = 'prefix-' + 'sk-' + 'a' * 48
+    obj = SensitiveDataMasker()
+    result = obj.mask_string(text)
+    assert 'sk-***' in result
+    assert 'prefix-' in result
+    assert 'a' * 16 not in result
 
-def test_get_secure_logger_concurrent_single_construction(monkeypatch):
-    # 并发边界：N 个线程首次并发调用时，双检锁应保证 SecureLogger 只构造一次，
-    # 且所有线程拿到同一实例。若内层判空缺失或锁未生效，会构造出多个实例。
-    monkeypatch.setattr(security, "_global_logger", None)
-    real_cls = security.SecureLogger
-    count = 0
-    count_lock = threading.Lock()
+def test_mask_string_email_and_ip_and_phone_masked():
+    obj = SensitiveDataMasker()
+    assert obj.mask_string('user@example.com') == '***@***.***'
+    assert obj.mask_string('192.168.1.1') == '***.***.***.***'
+    assert obj.mask_string('+1-555-123-4567') == '***-***-****'
 
-    def counting_cls(*args, **kwargs):
-        nonlocal count
-        with count_lock:
-            count += 1
-        return real_cls(*args, **kwargs)
+# === SensitiveDataMasker.def mask_list(self, data: list[Any]) -> list[Any] ===
+import pytest
+from trinitycode.core.security import SensitiveDataMasker
 
-    monkeypatch.setattr(security, "SecureLogger", counting_cls)
+def test_mask_list_bytes_items_not_masked():
+    obj = SensitiveDataMasker()
+    raw = b'sk-abcdefghijklmnopqrstuvwxyz0123456789'
+    result = obj.mask_list([raw])
+    assert result == [raw]
 
-    results = []
+def test_mask_list_nested_structures_masked():
+    obj = SensitiveDataMasker()
+    result = obj.mask_list([{'api_key': 'sk-1234567890abcdefghijklmnop'}, ['user@example.com', ['password=secret123']]])
+    assert result[0]['api_key'] == 'sk-***'
+    assert result[1][0] == '***@***.***'
+    assert result[1][1] == ['password=***']
 
-    def worker():
-        results.append(get_secure_logger())
+# === SensitiveDataMasker.def mask_any(self, data: Any) -> Any ===
+import pytest
+from trinitycode.core.security import SensitiveDataMasker
 
-    threads = [threading.Thread(target=worker) for _ in range(10)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+def test_mask_any_bytes_is_masked():
+    obj = SensitiveDataMasker()
+    result = obj.mask_any(b'api_key=sk-abc123secret')
+    assert result == 'api_key=***'
 
-    assert count == 1  # 强断言：整个并发过程只构造一次
-    assert len({id(r) for r in results}) == 1  # 强断言：所有线程拿到同一实例
-    assert isinstance(results[0], real_cls)
+# === SensitiveDataMasker.def is_sensitive(self, text: str) -> bool ===
+import pytest
+from trinitycode.core.security import SensitiveDataMasker
 
+def test_SensitiveDataMasker_def_is_sensitive_self__text__str_____bool_detects_standard_phone():
+    obj = SensitiveDataMasker()
+    assert obj.is_sensitive('123-456-7890') is True
 
-def test_get_secure_logger_retry_after_construction_failure(monkeypatch):
-    # 异常路径：首次构造（get_masker 抛异常）时 _global_logger 必须保持 None，
-    # 异常向上传播；下一次调用应重试并成功拿到实例。
-    # 若实现把 None 缓存住、或吞掉异常后返回 None，此测试失败。
-    monkeypatch.setattr(security, "_global_logger", None)
-    real_masker = security.get_masker
-    calls = {"n": 0}
+# === SecureLogger ===
+import logging
+import pytest
+from trinitycode.core.security import SecureLogger
 
-    def flaky_masker():
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise RuntimeError("masker init failed")
-        return real_masker()
+def test_SecureLogger_logs_message_successfully(caplog):
+    obj = SecureLogger()
+    with caplog.at_level(logging.INFO):
+        obj.info('hello world')
+    assert 'hello world' in caplog.text
 
-    monkeypatch.setattr(security, "get_masker", flaky_masker)
-
-    with pytest.raises(RuntimeError):
-        get_secure_logger()
-
-    # 失败后全局状态未被污染，重试应成功
-    logger = get_secure_logger()
-    assert isinstance(logger, security.SecureLogger)
-    assert calls["n"] == 2  # 强断言：get_masker 被重试调用
+def test_SecureLogger_logs_kwargs_when_provided(caplog):
+    obj = SecureLogger()
+    with caplog.at_level(logging.INFO):
+        obj.info('test', extra='secret')
+    assert 'Data:' in caplog.text

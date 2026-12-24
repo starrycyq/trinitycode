@@ -29,7 +29,7 @@ trinitycode
 6. 执行测试并分类失败——Python 按 traceback 帧判定：源码内异常=健壮性发现（保留），测试自身错误=测试 bug（回馈修正）；其他语言按编译/断言标记分派，编译错误原文回传定位
 7. strip 兜底——反馈轮修不净的坏测试函数按名剔除，交付文件只留真发现
 8. 合并去重——各对象测试的 import/package/const 头部声明按语言去重后合并重跑统计
-9. 覆盖率补测——按未覆盖行追加测试（仅 Python；循环导入场景不测算）
+9. 覆盖率补测——按未覆盖行追加测试；套件基线视作「已审」，audit 聚焦未覆盖文件（scoped delta——被审文件的产物+相关套件，快一个数量级）
 10. 持久化——测试文件写入项目 tests/ 目录（Go/Zig 与源码同目录），成为测试套件的一部分
 
 ## 内部架构（映射表引擎）
@@ -55,12 +55,14 @@ audit_flow/
 | 命令 | 说明 |
 |------|------|
 | `check <project>` | 审计代码：LLM 找 bug + 写暴露 bug 的测试，落盘审计报告（agent 修复清单） |
+| `audit <project>` | 范围化审计：--diff 快审 / 单函数 / --chain 链路 / 文件 / 模块 / 增量推进（账本驱动，默认跳过套件已覆盖文件） |
 | `structure <project>` | 静态结构报告：上帝文件/复杂度热点（纯 AST，零 LLM，秒级） |
+| `verify <project>` | 修复验证闭环：重跑审计产物测试，红/绿分账确认修复 |
+| `status <project>` | 审计进度总览：套件基线（视作已审）+ 账本状态 + 下一步建议 |
 | `report <project>` | 从 checkpoint 生成审计报告（agent 修复清单） |
 | `run <test_file>` | 跑单个测试文件（pytest） |
-| `init` / `config` / `detect` / `presets` | 配置向导与环境检测 |
-| `inspect` / `attach` / `nodes` / `node` / `preset` | 工程层：数据库与工作流 |
-| `commands` / `help <command>` | 命令发现 |
+| `init [project]` / `config` / `detect` / `presets` | 配置向导与环境检测（init 可带项目路径——初始化后看套件基线） |
+| `help <command>` | 命令帮助 |
 
 `check` 选项：
 
@@ -83,8 +85,8 @@ audit_flow/
 | JavaScript/TypeScript | node:test | node_test_executor | 39 通过 / 19 发现（format.ts） |
 | Rust | cargo test | cargo_test_executor | 8 通过 / 2 发现（utils.rs） |
 | Go | go test（同包） | go_test_executor | 25 通过 / 23 发现（manager.go） |
-| Zig | zig test | zig_test_executor | 链路打通，生成质量待强模型 |
-| Java | JUnit | junit_executor | spec 就绪，无夹具未实测 |
+| Zig | zig test | zig_test_executor | 链路打通（真实项目产物落盘；重依赖模块编译降级如实透出） |
+| Java | JUnit | junit_executor | 真实 subprocess 验证通过（javac + junit console） |
 
 ## 关键特性
 

@@ -407,6 +407,9 @@ def build_layout(
         "crate_root": "",
         "crate_name": "",
         "alias": "",
+        # 权威项目根——executor 用它定位产物（不再各自推断——推断有洞：
+        # build.zig 不是标记、策略 3 对 src/ 下文件返回错目录）
+        "project_root": str(root),
     }
 
     if profile.name == "python":

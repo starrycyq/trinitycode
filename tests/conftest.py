@@ -68,21 +68,3 @@ def tmp_project(tmp_path: Path) -> Path:
     (tmp_path / "src").mkdir(exist_ok=True)
     (tmp_path / "tests").mkdir(exist_ok=True)
     return tmp_path
-
-
-@pytest.fixture()
-def production_db_path() -> Path:
-    return _PROJECT_ROOT / ".trinitycode" / "trinity.db"
-
-
-@pytest.fixture()
-def production_engine(production_db_path: Path):
-    from trinitycode.core.trinity.workflow import TrinityEngine
-
-    if not production_db_path.exists():
-        pytest.skip(f"生产数据库不存在: {production_db_path}")
-
-    eng = TrinityEngine(db_path=str(production_db_path), auto_inspect=False)
-    eng.connect()
-    yield eng
-    eng.close()

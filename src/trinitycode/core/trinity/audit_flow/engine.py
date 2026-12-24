@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
+import tempfile
+from pathlib import Path
 
 from trinitycode.core.trinity.audit_flow.langs import build_layout
 from trinitycode.core.trinity.audit_flow.spec import ExecutionSpec, StrategySpec
@@ -41,7 +44,8 @@ from trinitycode.core.trinity.test_dispatcher import FileInfo, TestReport, trim_
 
 logger = logging.getLogger(__name__)
 
-# 产物段标记（与 audit_runner._recover_done_objects 同款正则——两处解析必须一致）
+# 产物段标记正则（段解析单一来源——audit_runner._recover_done_objects
+# 直接复用本函数，不再各写一份）
 _SEGMENT_MARKER = re.compile(r"^# === (.+?) ===$")
 _UNMARKED_KEY = "__unmarked__"
 
@@ -214,7 +218,6 @@ async def run_strategy(
     module_path, project_root = _project_root_for(language, file_path)
     layout = build_layout(language, file_path, project_root, module_path)
     display_module = layout.get("module") or module_path
-    from pathlib import Path
     file_code = Path(file_path).read_text(encoding="utf-8", errors="ignore")
     existing_tests = scan_existing_tests(project_root) if is_python else []
 
@@ -290,9 +293,6 @@ async def run_strategy(
         # 产物文件（test_abs）只由收敛步写。执行器拿到 test_path 会覆写目标
         # 文件（旧设计遗留）——直接指向产物文件会把整个产物抹成当前代码
         # （实测：58 项前导被对象级执行全抹）。
-        import os
-        import tempfile
-
         exec_layout = dict(layout)
         tmp_dir = str(Path(test_abs).parent)
         Path(tmp_dir).mkdir(parents=True, exist_ok=True)  # mkstemp 不建目录（旧执行器写前会建）
@@ -326,7 +326,7 @@ async def run_strategy(
 
     for idx, obj in enumerate(objects):
         # ---- resume 跳过：已完成对象不重审 ----
-        obj_name = obj.get("name", "") if spec.obj_kind == "function" else obj.get("name", "")
+        obj_name = obj.get("name", "")
         if obj_name in done:
             logger.info("%s: 跳过已完成对象 %s（resume）", file_path.split("\\")[-1].split("/")[-1], obj_name)
             continue
@@ -379,7 +379,7 @@ async def run_strategy(
             analysis_str = ""
             if spec.analysis_hook and is_python:
                 analysis_str = await _run_analysis(source, func["name"])
-        else:
+        elif spec.obj_kind == "class":
             cls = obj
             validate_kwargs = {
                 "source_names": base_source_names,
@@ -396,6 +396,25 @@ async def run_strategy(
                 "is_async": False,
                 "bases": cls["bases"],
                 "methods": cls["methods"],
+            }
+            ctx_dict = None
+            analysis_str = ""
+        else:
+            # data——纯数据对象（无签名/基类/方法），归一化只带数据字段
+            nested = False
+            obj_norm = {
+                "name": obj["name"],
+                "source": _truncate_source(obj["source"], limit=20000),
+                "docstring": obj["docstring"],
+                "signature": "",
+                "is_async": False,
+                "complexity": obj["complexity"],
+            }
+            validate_kwargs = {
+                "source_names": base_source_names,
+                "source_module": display_module,
+                "module_imports": base_module_imports,
+                "extra_allowed_names": None,
             }
             ctx_dict = None
             analysis_str = ""
@@ -529,9 +548,6 @@ async def run_strategy(
         # 单对象覆盖率（仅 Python 支持）——临时文件测量：
         # 产物文件只由收敛步写，覆盖率分析器不得写同名产物（实测会截断整个产物）
         if spec.per_object_coverage and is_python:
-            import os
-            import tempfile
-
             from trinitycode.core.trinity.local_executors import get_executor
             Path(test_abs).parent.mkdir(parents=True, exist_ok=True)  # mkstemp 不建目录
             fd, cov_tmp = tempfile.mkstemp(

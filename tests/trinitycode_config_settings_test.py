@@ -172,3 +172,79 @@ def test_init_config_bug_no_url_validation():
 
     assert settings.llm_api_url == "", \
         f"无效 URL 应被拒绝，实际被设置为 '{settings.llm_api_url}'"
+
+# === get_settings ===
+import threading
+import pytest
+from unittest.mock import patch
+from trinitycode.config.settings import get_settings
+import trinitycode.config.settings as settings_module
+
+def test_get_settings_normal_case():
+    # Bug: 异常处理中重置全局状态可能导致每次调用都重新创建实例，破坏单例语义
+    settings_module._settings = None
+    settings_module._settings_lock = threading.Lock()
+    
+    with patch('trinitycode.config.settings.Settings') as MockSettings:
+        mock_instance = MockSettings.return_value
+        mock_instance.load_from_file.return_value = None
+        
+        s1 = get_settings()
+        s2 = get_settings()
+        
+        assert s1 is s2  # 单例缓存生效
+        MockSettings.assert_called_once()  # 只创建一次
+
+def test_get_settings_exception_resets_state():
+    # Bug: 异常时重置 _settings 为 None，导致后续调用每次都重新创建实例
+    settings_module._settings = None
+    settings_module._settings_lock = threading.Lock()
+    
+    with patch('trinitycode.config.settings.Settings') as MockSettings:
+        mock_instance = MockSettings.return_value
+        mock_instance.load_from_file.side_effect = Exception("Load failed")
+        
+        with pytest.raises(Exception, match="Load failed"):
+            get_settings()
+        
+        assert settings_module._settings is None  # 状态被重置
+
+def test_get_settings_thread_safe_singleton():
+    # Bug: 双重检查锁的读必须在锁内，否则可能读到未完成的实例
+    settings_module._settings = None
+    settings_module._settings_lock = threading.Lock()
+    
+    with patch('trinitycode.config.settings.Settings') as MockSettings:
+        mock_instance = MockSettings.return_value
+        mock_instance.load_from_file.return_value = None
+        
+        results = []
+        threads = []
+        
+        def worker():
+            results.append(get_settings())
+        
+        for _ in range(10):
+            t = threading.Thread(target=worker)
+            threads.append(t)
+            t.start()
+        
+        for t in threads:
+            t.join()
+        
+        assert all(r is results[0] for r in results)  # 所有线程获得同一实例
+        MockSettings.assert_called_once()  # 只创建一次
+
+def test_get_settings_constructor_failure():
+    # Bug: 构造函数异常也应重置状态，使后续调用能重试
+    settings_module._settings = None
+    settings_module._settings_lock = threading.Lock()
+    
+    with patch('trinitycode.config.settings.Settings') as MockSettings:
+        MockSettings.side_effect = Exception("Constructor failed")
+        
+        with pytest.raises(Exception, match="Constructor failed"):
+            get_settings()
+        
+        assert settings_module._settings is None
+

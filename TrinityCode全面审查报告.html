@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TrinityCode 全面审查报告</title>
+<style>
+/* ========== Reset & Base ========== */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { min-height: 100%; }
+body {
+  position: relative;
+  font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", "Noto Sans SC", sans-serif;
+  color: #1f2d3d;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 40px 24px;
+  background: linear-gradient(160deg, #f8fafc 0%, #ffffff 45%, #cfe0f5 100%);
+  min-height: 100vh;
+}
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 45% 35% at 12% 8%, rgba(255,255,255,0.55) 0%, transparent 60%),
+    radial-gradient(ellipse 40% 30% at 88% 90%, rgba(255,255,255,0.45) 0%, transparent 55%);
+}
+body > * { position: relative; z-index: 1; }
+
+/* ========== 封面 Hero ========== */
+.title {
+  position: relative;
+  overflow: hidden;
+  padding: 56px 40px;
+  text-align: center;
+  background: linear-gradient(135deg, #1e3a5f 0%, #3b82f6 50%, #4f8ef7 100%);
+  color: #ffffff;
+  border-radius: 16px;
+  margin-bottom: 24px;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.12);
+}
+.title::before {
+  content: '';
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(ellipse 70% 55% at 18% 82%, rgba(255,255,255,0.12) 0%, transparent 60%),
+    radial-gradient(ellipse 55% 40% at 82% 18%, rgba(255,255,255,0.08) 0%, transparent 55%);
+  pointer-events: none;
+}
+.title > * { position: relative; z-index: 1; }
+.title h1 { font-size: 28px; font-weight: 800; margin: 0 0 14px 0; letter-spacing: 1px; color: #ffffff; }
+.title .accent-line {
+  width: 48px; height: 3px; background: rgba(255,255,255,0.85);
+  margin: 0 auto 18px; border-radius: 2px;
+}
+.title p { font-size: 15px; color: rgba(255,255,255,0.85); margin: 0; line-height: 1.7; }
+
+/* ========== 章节标题 ========== */
+h1.heading {
+  font-size: 28px;
+  color: #0f1e33;
+  margin: 36px 0 16px 0;
+  font-weight: 700;
+  border-left: 4px solid #3b82f6;
+  padding-left: 16px;
+}
+h2.heading {
+  font-size: 22px;
+  color: #0f1e33;
+  margin: 28px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid #c9d6f3;
+  font-weight: 600;
+}
+
+/* ========== 正文 / 列表 ========== */
+.paragraph { font-size: 15px; color: #1f2d3d; line-height: 1.8; margin: 0 0 16px 0; text-indent: 2em; }
+.list { margin: 0 0 16px 0; padding-left: 24px; font-size: 15px; color: #1f2d3d; line-height: 1.8; }
+.list li { margin-bottom: 8px; }
+.list li::marker { color: #3b82f6; }
+
+/* ========== 正文区卡片化容器 ========== */
+.doc-section {
+  background: #ffffff;
+  border-radius: 14px;
+  padding: 24px 28px;
+  margin: 0 0 16px 0;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.05);
+}
+.doc-section.alt { background: #e6edf6; box-shadow: none; }
+
+/* ========== callout ========== */
+.callout {
+  margin: 0 0 16px 0;
+  padding: 16px 24px;
+  background: #e8f0fe;
+  border-left: 4px solid #3b82f6;
+  border-radius: 8px;
+}
+.callout[data-variant="warning"] { background: #FFF3E0; border-left-color: #d97706; }
+.callout[data-variant="danger"] { background: #FCE4EC; border-left-color: #C62828; }
+.callout p { font-size: 15px; color: #1f2d3d; margin: 0; line-height: 1.8; }
+
+/* ========== 表格 ========== */
+.table-wrap {
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.05);
+  overflow: hidden;
+  margin: 0 0 16px 0;
+}
+.table-caption {
+  padding: 12px 16px;
+  background: linear-gradient(135deg, #c9d6f3, #e8f0fe);
+  color: #0f1e33;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  border-bottom: 1px solid #dbe4ef;
+}
+table.table { width: 100%; border-collapse: collapse; font-size: 14px; table-layout: fixed; }
+table.table thead th {
+  padding: 12px 16px;
+  text-align: left;
+  background: #c9d6f3;
+  color: #0f1e33;
+  font-weight: 700;
+  border-bottom: 2px solid #dbe4ef;
+  word-break: break-word;
+}
+table.table tbody td { padding: 12px 16px; border-bottom: 1px solid #dbe4ef; color: #1f2d3d; word-break: break-word; }
+table.table tbody tr:last-child td { border-bottom: none; }
+table.table tbody tr:hover { background: #e8f0fe; }
+
+/* ========== stat ========== */
+.stat-grid { display: flex; gap: 16px; margin: 0 0 16px 0; }
+.stat {
+  flex: 1;
+  text-align: center;
+  padding: 24px;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.06);
+  border-top: 3px solid #3b82f6;
+}
+.stat .num { font-size: 28px; color: #3b82f6; font-weight: 800; line-height: 1.1; }
+.stat .label { font-size: 12px; color: #5b6b80; margin-top: 6px; }
+
+/* ========== timeline ========== */
+.timeline { list-style: none; padding: 0; margin: 0 0 16px 0; }
+.timeline li {
+  position: relative;
+  padding-left: 28px;
+  padding-bottom: 18px;
+  border-left: 2px solid #e8f0fe;
+  margin-left: 6px;
+}
+.timeline li:last-child { border-left-color: transparent; padding-bottom: 0; }
+.timeline li::before {
+  content: '';
+  position: absolute;
+  left: -7px; top: 5px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: #3b82f6;
+  border: 2px solid #f4f7fb;
+  box-shadow: 0 0 0 2px #e8f0fe;
+}
+.timeline strong { font-size: 14px; color: #3b82f6; }
+.timeline p { font-size: 15px; color: #1f2d3d; margin: 4px 0 0 0; line-height: 1.8; }
+
+/* ========== code ========== */
+.code {
+  background: #1e293b;
+  color: #e2e8f0;
+  padding: 16px 24px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-x: auto;
+  margin: 0 0 16px 0;
+  font-family: 'Cascadia Code', 'Fira Code', 'SF Mono', 'Source Code Pro', Consolas, monospace;
+}
+
+/* ========== card ========== */
+.card-grid { display: flex; gap: 16px; margin: 0 0 16px 0; }
+.card {
+  flex: 1;
+  background: #ffffff;
+  padding: 24px;
+  border-radius: 12px;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.06);
+  border-top: 3px solid #3b82f6;
+}
+.card h3 { font-size: 18px; color: #0f1e33; margin: 0 0 8px 0; font-weight: 700; }
+.card p  { font-size: 14px; color: #5b6b80; margin: 0; line-height: 1.7; }
+
+/* ========== divider ========== */
+.divider { margin: 32px 0; text-align: center; user-select: none; }
+.divider .line {
+  display: inline-block;
+  width: 36px;
+  height: 1px;
+  vertical-align: middle;
+  background: linear-gradient(to right, transparent, #e8f0fe);
+}
+.divider .line:last-child { background: linear-gradient(to left, transparent, #e8f0fe); }
+.divider .diamond {
+  display: inline-block;
+  width: 8px; height: 8px;
+  margin: 0 12px;
+  vertical-align: middle;
+  transform: rotate(45deg);
+  background: #3b82f6;
+  border-radius: 1px;
+  box-shadow: 0 0 0 2px #f4f7fb;
+}
+
+/* ========== 尾页 ========== */
+.end_page {
+  margin-top: 24px;
+  padding: 56px 24px;
+  text-align: center;
+  background: linear-gradient(135deg, #c9d6f3 0%, #e8f0fe 100%);
+  border-radius: 16px;
+}
+.end_page h1 { font-size: 28px; color: #0f1e33; margin: 0 0 16px 0; font-weight: 800; }
+.end_page p  { font-size: 15px; color: #5b6b80; margin: 0; line-height: 1.8; }
+
+/* ========== 响应式 ========== */
+@media screen and (max-width: 600px) {
+  body { padding: 16px !important; }
+  h1 { font-size: 22px !important; }
+  h2 { font-size: 18px !important; }
+  h3 { font-size: 16px !important; }
+  .stat-grid, .card-grid { flex-direction: column; }
+}
+
+/* ========== 打印优化 ========== */
+@media print {
+  body { padding: 0 !important; margin: 0 !important; background: #f4f7fb; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  body::before { display: none; }
+  .title, .end_page { border-radius: 0; box-shadow: none; }
+  .doc-section, .card, .stat, .table-wrap { box-shadow: none; border: 1px solid #dbe4ef; }
+  section { break-inside: auto !important; }
+}
+</style>
+</head>
+<body class="mode-doc" data-palette="ink-blue">
+
+  <!-- ===== 封面 ===== -->
+  <section class="title">
+    <h1>TrinityCode 全面审查报告</h1>
+    <div class="accent-line"></div>
+    <p>审计驱动的自动化测试生成工具 v3.2.0 · 源码逐文件审阅 + 全量测试实测 · 2026-12-23</p>
+  </section>
+
+  <!-- ===== 一、总体结论 ===== -->
+  <h1 class="heading">一、总体结论</h1>
+  <div class="doc-section">
+    <p class="paragraph">TrinityCode 的核心架构（映射表引擎、账本驱动、checkpoint 断点续跑、失败分类）是这个项目最扎实的部分，工程质量明显高于同类工具的平均水平。但本次审查发现<strong>一个引入即坏的运行时真 bug</strong>（数据审计策略崩溃）、<strong>主分支测试套件不绿</strong>（9 失败 + 2 收集错误），以及若干分层与一致性问题。建议在下一轮迭代中优先修复真 bug 并让测试套件恢复全绿，再处理架构层面的技术债。</p>
+    <div class="stat-grid">
+      <div class="stat">
+        <div class="num">885</div>
+        <div class="label">测试通过</div>
+      </div>
+      <div class="stat">
+        <div class="num">9</div>
+        <div class="label">测试失败（含 2 个真 bug 复现）</div>
+      </div>
+      <div class="stat">
+        <div class="num">2</div>
+        <div class="label">收集错误（陈旧测试）</div>
+      </div>
+      <div class="stat">
+        <div class="num">1</div>
+        <div class="label">运行时真 bug（data 策略）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 二、实测结果 ===== -->
+  <h1 class="heading">二、实测结果（全量 pytest）</h1>
+  <div class="doc-section">
+    <p class="paragraph">以下数据来自本机 Python 3.10 全量运行 <code>pytest tests/</code>（排除 2 个无法收集的陈旧测试文件后）：</p>
+    <div class="table-wrap">
+      <table class="table" data-caption="全量测试实测结果">
+        <thead>
+          <tr>
+            <th style="width:46%;">结果</th>
+            <th style="width:14%;">数量</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>通过</td><td>885</td><td>覆盖 dispatch / engine / rules / llm / langs / ledger / verify / 安全模块等主要链路</td></tr>
+          <tr><td>失败</td><td>9</td><td>7 个矩阵测试（patch 失效）+ 2 个端到端测试（data 策略 KeyError）</td></tr>
+          <tr><td>跳过</td><td>2</td><td>LLM 标记测试（无 API key 环境变量时跳过）</td></tr>
+          <tr><td>收集错误</td><td>2</td><td>陈旧测试：数字开头模块不可导入；引用了已删除的 _step_name</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <aside class="callout" data-variant="warning">
+      <p>主分支当前测试套件不绿。按项目自己的开源发布流程约定（CI 全绿后才推送），这 11 个红项应视为待修复项，而不是可以忽略的历史噪音——其中 2 个是运行时真 bug，不是测试写错。</p>
+    </aside>
+  </div>
+
+  <!-- ===== 三、真 bug ===== -->
+  <h1 class="heading">三、真 bug（已复现确认）</h1>
+
+  <h2 class="heading">3.1 数据审计策略在引擎对象循环崩溃（高）</h2>
+  <div class="doc-section">
+    <p class="paragraph"><code>engine.py run_strategy()</code> 的对象遍历循环用 if/else 只区分「function」与「其余」，但 data 策略构造的对象字典只有 name/source/docstring/imports/signature/complexity 六个键，没有 bases/methods。data 对象进入 else 分支后访问 <code>cls["bases"]</code> 直接 KeyError。</p>
+    <div class="table-wrap">
+      <table class="table" data-caption="崩溃复现证据">
+        <thead>
+          <tr>
+            <th style="width:22%;">项</th>
+            <th>内容</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>触发条件</td><td>任何纯数据文件（无函数/类的常量、配置、策略表），如 <code>TARGETS = {"a": 1}</code></td></tr>
+          <tr><td>崩溃位置</td><td><code>src/trinitycode/core/trinity/audit_flow/engine.py:397</code>，<code>"bases": cls["bases"]</code></td></tr>
+          <tr><td>复现命令</td><td><code>audit_one(info=空文件 FileInfo, llm_adapter=任意)</code> → KeyError: 'bases'</td></tr>
+          <tr><td>引入版本</td><td>提交 1cafb3f「feat: 数据审计策略」——功能自合入起即坏，从未真正跑通过</td></tr>
+          <tr><td>影响面</td><td>所有走 data 策略的纯数据文件审计必崩；矩阵测试恰好缺 data 组合，未拦截此 bug</td></tr>
+          <tr><td>修复建议</td><td>对象循环改为三分支（function / class / data），data 分支只归一化 name/source/docstring，不访问 bases/methods；并在矩阵测试补 data×多语言组合</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <pre class="code" data-lang="python"><code># engine.py 现状：data 对象落入 class 分支
+if spec.obj_kind == "function":
+    ...
+else:                      # class 和 data 都走这里
+    cls = obj
+    ...
+    "bases": cls["bases"],   # KeyError: data 对象没有 bases 键
+
+# 修复方向：显式三分支
+if spec.obj_kind == "function":
+    ...
+elif spec.obj_kind == "class":
+    ...
+else:  # data
+    obj_norm = {"name": obj["name"], "source": obj["source"], ...}</code></pre>
+  </div>
+
+  <h2 class="heading">3.2 dispatch 模块级导入导致测试 patch 失效（中高）</h2>
+  <div class="doc-section">
+    <p class="paragraph"><code>dispatch.py</code> 在模块顶层 <code>from ...function_analyzer import FunctionAnalyzer</code>，而矩阵测试 patch 的是源模块上的类属性——patch 不影响 dispatch 已绑定的引用。真实分析器跑风险预过滤，把 add 这类简单函数判为 LOW 风险剔除，审计在 LLM 调用前就 skip，<code>adapter.prompts</code> 为空，7 个矩阵断言集体失败。</p>
+    <div class="table-wrap">
+      <table class="table" data-caption="失败明细">
+        <thead>
+          <tr>
+            <th style="width:30%;">失败用例</th>
+            <th>根因</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>unit / module / async / mock × python（4 个）</td><td>patch 目标错位，真实预过滤剔除全部函数，prompt 为空</td></tr>
+          <tr><td>module × javascript</td><td>同上</td></tr>
+          <tr><td>unit × rust / unit × zig（2 个）</td><td>同上</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="paragraph">修复二选一：把测试 patch 目标改为 <code>trinitycode.core.trinity.audit_flow.dispatch.FunctionAnalyzer</code>；或让 dispatch 与 <code>engine._run_analysis</code> 一致改为函数内延迟导入（后者更干净，消除模块级导入与 patch 的冲突面）。</p>
+  </div>
+
+  <!-- ===== 四、陈旧测试 ===== -->
+  <h1 class="heading">四、陈旧测试（2 个收集错误）</h1>
+  <div class="doc-section">
+    <div class="table-wrap">
+      <table class="table" data-caption="收集错误明细">
+        <thead>
+          <tr>
+            <th style="width:38%;">文件</th>
+            <th>问题</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>tests/examples_simple_02_security_check_test.py</td><td><code>import examples.simple.02_security_check</code>——数字开头的模块名不是合法 Python 标识符，永远无法导入。与此前 <code>02_ai_workflow</code> 同类问题，应改用 <code>importlib</code> 动态导入或重命名源文件</td></tr>
+          <tr><td>tests/trinitycode_infrastructure_analyzer_flow_analyzer_test.py</td><td><code>from ...flow_analyzer import _step_name</code>——该函数已被源码重构删除，测试未同步</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ===== 五、架构与设计问题 ===== -->
+  <h1 class="heading">五、架构与设计问题</h1>
+  <div class="doc-section">
+    <div class="table-wrap">
+      <table class="table" data-caption="问题清单（按严重度）">
+        <thead>
+          <tr>
+            <th style="width:8%;">级别</th>
+            <th style="width:30%;">问题</th>
+            <th>说明与建议</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>中</td><td>_CurlLLMAdapter 住在 tui/app.py</td><td>CLI 核心路径（audit_runner、cli audit 命令）反过来依赖 UI 模块，分层倒置。adapters.py 里已定义 BaseAdapter 契约却无人使用。建议把适配器下沉到 infrastructure/llm，tui 与 cli 共同依赖</td></tr>
+          <tr><td>中</td><td>audit 命令硬编码默认供应商</td><td>cli.py:854 默认 api_url 指向特定端点、默认模型写死 Xing4.0-29B-A4B，与 README「不内置任何供应商」直接矛盾；check 命令则完全无默认。两命令行为不一致，且把供应商选择固化进了代码</td></tr>
+          <tr><td>中</td><td>API key 读取散落三处</td><td>cli/audit 读 GLM5/DASHSCOPE/DEEPSEEK + TRINITYCODE_API_KEY；settings.api_key property 读 GLM5/DASHSCOPE/DEEPSEEK；.env.example 又声明 TRINITYCODE_DEEPSEEK_API_KEY / TRINITYCODE_OPENAI_API_KEY——后两者无任何代码消费。单一读取入口应收敛到 settings</td></tr>
+          <tr><td>中</td><td>check/audit 的 --intensity 不含 coverage 档</td><td>CLI 选择器只有 quick/standard/deep，dispatch 的 pick_execution_tier 却支持 coverage（mega 函数档）。用户无法通过 CLI 触发 coverage 档</td></tr>
+          <tr><td>中</td><td>非 Python 复杂度计数未走 masked</td><td>_extract_ts 的复杂度用源码 count("if"/"for")，字符串与注释里的关键字也计入；Python 走精确 AST，两套口径不一致，影响策略分档的稳定性</td></tr>
+          <tr><td>低</td><td>两套架构并存</td><td>TrinityEngine（DB 驱动 workflow，attach/inspect/node/preset 命令）与 audit_flow（账本驱动）并存，inspect 路径依赖模板 trinity.db。维护面翻倍，建议明确 audit_flow 为主线、DB 路径进入维护模式</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ===== 六、低危与噪音 ===== -->
+  <h1 class="heading">六、低危与噪音</h1>
+  <div class="doc-section">
+    <ul class="list">
+      <li>pytest 收集警告 6 条：TestReport / TestResult / TestSuiteReport 等 dataclass 因类名以 Test 开头被误尝试收集——无害噪音，可加 <code>__test__ = False</code> 或改名消除</li>
+      <li>多处函数体内重复 import（os / tempfile / Path / json）：audit_runner、engine、local_executors 都有，顶部已导入，风格噪音</li>
+      <li>段标记正则双份实现：engine.parse_segments 与 audit_runner._recover_done_objects 各写一份（注释声称一致），应收敛到单一来源</li>
+      <li>cli audit 命令在同步循环里对每个文件反复 asyncio.run——每次新建事件循环，能工作但效率低，且掩盖跨文件共享状态的可能性</li>
+      <li>测试矩阵缺 data×语言组合——3.1 的崩溃正是因此漏网</li>
+    </ul>
+  </div>
+
+  <!-- ===== 七、值得肯定的部分 ===== -->
+  <h1 class="heading">七、值得肯定的部分</h1>
+  <div class="doc-section alt">
+    <div class="card-grid" data-cols="2">
+      <div class="card">
+        <h3>映射表引擎</h3>
+        <p>6 策略 × 7 语言共用一份编排代码，策略差异收在 spec.py、语言差异收在 langs.py，新增策略/语言是加一行数据。分层干净，是全项目最漂亮的抽象。</p>
+      </div>
+      <div class="card">
+        <h3>账本驱动</h3>
+        <p>完成即提交、只追加不修改、hash 失效自动重审、verify 闭环不占 token 行位——增量审查的基础设施做得很扎实。</p>
+      </div>
+      <div class="card">
+        <h3>失败分类与兜底</h3>
+        <p>断言失败=发现保留、测试自身错误=回馈修正、机械剔除兜底、产物收敛段级替换——「失败即发现」的产品语义在实现层落实到位。</p>
+      </div>
+      <div class="card">
+        <h3>安全面</h3>
+        <p>路径校验+扩展名白名单+符号链接防逃逸、生成测试的 HOME 沙箱、敏感数据脱敏带 ReDoS 长度上限、原子写入防崩溃截断。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 八、修复路线图 ===== -->
+  <h1 class="heading">八、修复路线图（建议顺序）</h1>
+    <ol class="timeline">
+      <li>
+        <strong>第一步：修 data 策略崩溃（engine.py 三分支）</strong>
+        <p>纯数据文件审计恢复可用；补 matrix data 组合防止回归。这是唯一阻断功能的 bug。</p>
+      </li>
+      <li>
+        <strong>第二步：测试套件恢复全绿</strong>
+        <p>dispatch 导入方式二选一；修 2 个陈旧测试（动态导入 / 同步 _step_name）；消除 6 条收集警告。</p>
+      </li>
+      <li>
+        <strong>第三步：分层与一致性清理</strong>
+        <p>_CurlLLMAdapter 下沉；API key 单一入口；audit 命令去掉硬编码默认供应商；--intensity 补 coverage 档。</p>
+      </li>
+      <li>
+        <strong>第四步：技术债</strong>
+        <p>非 Python masked 复杂度、段标记正则单一来源、重复 import 清理、两套架构的定位决策。</p>
+      </li>
+    </ol>
+
+  <!-- ===== 尾页 ===== -->
+  <section class="title end_page">
+    <h1>审查完毕</h1>
+    <p>核心架构值得保留；当前最要紧的是 data 策略崩溃与测试红项。修复后可再跑一轮全量自审计验证。</p>
+  </section>
+
+</body>
+</html>

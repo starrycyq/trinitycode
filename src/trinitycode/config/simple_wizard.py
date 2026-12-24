@@ -86,6 +86,10 @@ class SimpleConfigWizard:
             use_existing = input("是否使用现有配置？[Y/n]: ").strip().lower()
             if use_existing == "" or use_existing == "y":
                 return existing
+        elif self.env_file.exists():
+            # .env 存在但解析失败（损坏的行/缺字段）——告知用户，不静默
+            print("⚠ 检测到 .env 但配置无法解析（文件可能损坏）——将重新配置")
+            input("按回车继续...")  # 让用户看到提示再继续（消耗一个答案）
 
         api_url = input("\n接口地址（OpenAI 兼容格式）: ").strip()
         while not api_url:
@@ -116,15 +120,27 @@ class SimpleConfigWizard:
             model = None
             for line in content.split("\n"):
                 line = line.strip()
+                if not line or line.startswith("#"):
+                    continue  # 空行/注释行
                 # export 前缀容错（export KEY=value）
                 if line.startswith("export "):
                     line = line[len("export "):].strip()
-                if line.startswith("TRINITYCODE_API_URL="):
-                    api_url = _unquote(line.split("=", 1)[1].strip())
-                elif line.startswith("TRINITYCODE_API_KEY="):
-                    api_key = _unquote(line.split("=", 1)[1].strip())
-                elif line.startswith("TRINITYCODE_MODEL="):
-                    model = _unquote(line.split("=", 1)[1].strip())
+                # 行内注释剥离——# 前有空白或行首才算注释（URL 里的 #fragment
+                # 不该被截——标准 .env 语义）
+                if line.startswith("#") or " #" in line:
+                    line = line.split("#", 1)[0].strip()
+                # 按 key 解析——容忍等号两侧空格（KEY = value）
+                if "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = _unquote(value.strip())
+                if key == "TRINITYCODE_API_URL":
+                    api_url = value
+                elif key == "TRINITYCODE_API_KEY":
+                    api_key = value
+                elif key == "TRINITYCODE_MODEL":
+                    model = value
 
             if api_url and api_key and model:
                 return {"api_url": api_url, "api_key": api_key, "model": model}
@@ -147,37 +163,42 @@ class SimpleConfigWizard:
         print("  [2] 手动选择目录")
         print("  [3] 测试 TrinityCode 自身")
 
-        while True:
-            choice = input("\n请选择 [1-3]: ").strip()
-            if choice == "1":
-                project_path = Path.cwd()
-                print(f"✓ 使用当前目录: {project_path}")
-                break
-            elif choice == "2":
-                # 内循环重问路径（空/不存在/非目录），不回主菜单
-                while True:
-                    path_input = input("请输入项目路径: ").strip()
-                    if not path_input:
-                        print("路径不能为空，请重新输入")
-                        continue
-                    project_path = Path(path_input)
-                    if not project_path.exists() or not project_path.is_dir():
-                        print("路径不存在或不是目录，请重新输入")
-                        continue
-                    print(f"✓ 使用目录: {project_path}")
+        try:
+            while True:
+                choice = input("\n请选择 [1-3]: ").strip()
+                if choice == "1":
+                    project_path = Path.cwd()
+                    print(f"✓ 使用当前目录: {project_path}")
                     break
-                break
-            elif choice == "3":
-                # TrinityCode 包目录（不是 cwd——与选项1区分）
-                package_dir = os.path.dirname(
-                    os.path.dirname(os.path.abspath(__file__))
-                )
-                print(f"✓ 测试 TrinityCode 自身: {package_dir}")
-                return package_dir
-            else:
-                print("无效选择，请输入 1-3")
+                elif choice == "2":
+                    # 内循环重问路径（空/不存在/非目录），不回主菜单
+                    while True:
+                        path_input = input("请输入项目路径: ").strip()
+                        if not path_input:
+                            print("路径不能为空，请重新输入")
+                            continue
+                        project_path = Path(path_input)
+                        if not project_path.exists() or not project_path.is_dir():
+                            print("路径不存在或不是目录，请重新输入")
+                            continue
+                        print(f"✓ 使用目录: {project_path}")
+                        break
+                    break
+                elif choice == "3":
+                    # TrinityCode 包目录（不是 cwd——与选项1区分）
+                    package_dir = os.path.dirname(
+                        os.path.dirname(os.path.abspath(__file__))
+                    )
+                    print(f"✓ 测试 TrinityCode 自身: {package_dir}")
+                    return package_dir
+                else:
+                    print("无效选择，请输入 1-3")
 
-        return str(project_path)
+            return str(project_path)
+        except (EOFError, KeyboardInterrupt):
+            # Ctrl+D / Ctrl+C——优雅兜底（同 _select_test_mode）：当前目录
+            print("\n✓ 使用当前目录（中断兜底）")
+            return str(Path.cwd())
 
     def _select_test_mode(self) -> str:
         """Select test mode.
@@ -259,15 +280,18 @@ class SimpleConfigWizard:
         # 获取预设配置
         preset_config = self._get_preset_config(test_mode)
 
-        # 构建 .env 内容
+        # 构建 .env 内容——空值条件写入（与 api_key 一致：空的不写，
+        # 不留 TRINITYCODE_API_URL= 空行误导解析）
         env_lines = [
             "# TrinityCode Configuration",
             "# Generated by SimpleConfigWizard",
             "",
             "# 用户自行配置 api_url + api_key + model（不内置供应商）",
-            f"TRINITYCODE_API_URL={api_url}",
-            f"TRINITYCODE_MODEL={model}",
         ]
+        if api_url:
+            env_lines.append(f"TRINITYCODE_API_URL={api_url}")
+        if model:
+            env_lines.append(f"TRINITYCODE_MODEL={model}")
 
         # 保存 API Key（如果提供）
         if api_key:
@@ -292,7 +316,9 @@ class SimpleConfigWizard:
         env_lines.append(f"TRINITYCODE_VERBOSE={str(preset_config['verbose']).lower()}")
         env_lines.append("TRINITYCODE_REPORT_FORMAT=html")
 
-        # Write to .env file
+        # Write to .env file——父目录确保存在（不依赖 _save_config 先 mkdir——
+        # 单独调 _save_env_file 的路径也要能写）
+        self.env_file.parent.mkdir(parents=True, exist_ok=True)
         with open(self.env_file, "w", encoding="utf-8") as f:
             f.write("\n".join(env_lines))
 
